@@ -32,21 +32,21 @@ ld_packages <- function() {
     tryCatch(utils::packageVersion(pkg) >= need[[pkg]], error = function(e) FALSE)
   }, logical(1))]
   if (length(missing)) {
-    cat("需要安装或更新  ", paste(missing, collapse = ", "), "\n")
+    cat("インストールまたは更新が必要なパッケージ  ", paste(missing, collapse = ", "), "\n")
     cmd <- 'install.packages(c("ggplot2","ggprism","patchwork"), repos="https://cloud.r-project.org")'
-    if (!interactive() || !tolower(trimws(readline("输入 Y 安装到 R 包库，回车取消 > "))) %in% c("y", "yes"))
-      stop("请在 Console 运行以下命令，再重新点 Source。\n", cmd, call. = FALSE)
+    if (!interactive() || !tolower(trimws(readline("R のライブラリにインストールする場合は Y、キャンセルする場合は Enter キーを押してください > "))) %in% c("y", "yes"))
+      stop("コンソールで次のコマンドを実行してから、もう一度 Source をクリックしてください。\n", cmd, call. = FALSE)
     utils::install.packages(missing, repos = "https://cloud.r-project.org")
   }
   for (pkg in names(need)) {
     if (!requireNamespace(pkg, quietly = TRUE) || getNamespaceVersion(pkg) < need[[pkg]])
-      stop("请在 RStudio 中重新启动 R，确认安装了 ", pkg, " ", need[[pkg]], " 或更新版本。", call. = FALSE)
+      stop("RStudio で R を再起動し、 ", pkg, " ", need[[pkg]], "以降がインストールされていることを確認してください。", call. = FALSE)
   }
   invisible(TRUE)
 }
 
 ld_normalize <- function(x) {
-  if (!nrow(x)) stop("表中没有可绘制的数据。", call. = FALSE)
+  if (!nrow(x)) stop("表に作図できるデータがありません。", call. = FALSE)
   # 区間ごとに活動量は合計カウント数、睡眠時間は分単位で表す。旧形式の1時間ごとの集計表にも対応する。
   rename <- function(old, new) names(x)[match(old, names(x))] <<- new
   if (!"bin_min" %in% names(x)) {
@@ -61,31 +61,31 @@ ld_normalize <- function(x) {
   }
   fields <- c("ZT","bin_min","n","activity_counts_bin","activity_sem","sleep_min_bin","sleep_sem")
   if (!all(c("group","phase", fields) %in% names(x)))
-    stop("请选择绘图表 LD_bins.csv，或旧版逐小时表 LD_hourly.csv、hourly.csv。", call. = FALSE)
+    stop("LD_bins.csv または従来の1時間ごとの集計表（LD_hourly.csv、hourly.csv）を選んでください。", call. = FALSE)
   for (k in fields) {
     # チャンネルが1つだけの場合、旧形式の hourly.csv では SEM が NA と記録される。
     # 現行の形式では空欄になる。
     if(is.character(x[[k]])) x[[k]][x[[k]] %in% c("NA","NaN","")] <- NA_character_
     v <- suppressWarnings(as.numeric(as.character(x[[k]])))
-    if (any(!is.finite(v) & !is.na(x[[k]]))) stop(k, " 列含无效数值。", call. = FALSE)
+    if (any(!is.finite(v) & !is.na(x[[k]]))) stop(k, "列に無効な数値があります。", call. = FALSE)
     x[[k]] <- v
   }
   width <- unique(x$bin_min)
   if (length(width) != 1L || is.na(width) || width < 1 || width > 720 ||
       width != floor(width) || 1440 %% width != 0)
-    stop("请提供单一分箱长度的完整 24 小时统计表。", call. = FALSE)
+    stop("集計間隔が一定で、24時間分のデータがそろった集計表をお使いください。", call. = FALSE)
   k <- 1440L %/% width
   gap <- if ("days" %in% names(x)) x$days %in% 0 else rep(FALSE,nrow(x))
   if (anyNA(x[, c("group","ZT","n","phase")]) || any(is.na(x$activity_counts_bin)!=gap) ||
       any(is.na(x$sleep_min_bin)!=gap) || all(gap) ||
       any(!nzchar(as.character(x$group))) || any(x$n < 1 | x$n != floor(x$n)) ||
       any(x$sleep_min_bin < 0 | x$sleep_min_bin > width | x$activity_counts_bin < 0,na.rm=TRUE))
-    stop("请核对组名、样本量、时刻和均值。", call. = FALSE)
+    stop("群名、個体数、時刻、平均値を確認してください。", call. = FALSE)
   if (any(!x$phase %in% c("L","D")))
-    stop("存在跨越开关灯的时段。请选择 LD_bins.csv 恢复原图。", call. = FALSE)
+    stop("点灯・消灯時刻をまたぐ集計区間があります。元の図を再現するには LD_bins.csv を選んでください。", call. = FALSE)
   for (field in c("activity_sem", "sleep_sem")) {
     if (any(x[[field]] < 0, na.rm = TRUE) || any(is.na(x[[field]]) & x$n > 1 & !gap))
-      stop(field, " 列缺失或小于零。", call. = FALSE)
+      stop(field, "列に欠測値または負の値があります。", call. = FALSE)
     x[[field]][x$n == 1] <- NA_real_
   }
   x$group <- factor(x$group, levels = unique(as.character(x$group)))
@@ -93,9 +93,9 @@ ld_normalize <- function(x) {
   if (any(abs(x$ZT * 60 - slot * width) > 1e-6 | slot < 0 | slot >= k) ||
       any(table(x$group, factor(slot, levels = seq_len(k) - 1L)) != 1) ||
       any(vapply(split(x$n, x$group), function(v) length(unique(v)) != 1L, logical(1))))
-    stop("每组需覆盖完整 LD 日，各时段样本量须一致。", call. = FALSE)
+    stop("各群に LD 1日分の記録が必要です。群内の個体数はすべての集計区間で同じにしてください。", call. = FALSE)
   if (any(vapply(split(x$phase, slot), function(v) length(unique(v)) != 1L, logical(1))))
-    stop("各组的光暗设置不一致。", call. = FALSE)
+    stop("明暗スケジュールが群によって異なります。", call. = FALSE)
   # 参照用の図は ZT18 から描き始める。ZT18 が集計区間の途中に当たる場合は ZT0 を起点とする。
   origin <- if (1080 %% width == 0) 1080 else 0
   x$pos <- ((slot * width - origin) %% 1440) / 60
@@ -116,28 +116,28 @@ curve_number <- function(ask,config,key,label,default,lo,hi,whole=FALSE){
     v <- suppressWarnings(as.numeric(v))
     if(length(v)==1L && is.finite(v) && v>=lo && v<=hi && (!whole || v==floor(v)))
       return(if(whole)as.integer(v) else v)
-    msg <- sprintf("%s  请输入 %g 到 %g 之间的%s。",label,lo,hi,if(whole)"整数" else "数值")
+    msg <- sprintf("%1$s　%2$g～%3$g の%4$sを入力してください。",label,lo,hi,if(whole)"整数" else "数値")
     if(!is.null(config))stop(msg,call.=FALSE)
     cat(msg,"\n")
   }
 }
 curve_options <- function(ask,config=NULL,ct=FALSE,dd=FALSE,replot=FALSE){
   getnum <- function(...)curve_number(ask,config,...)
-  layout <- getnum("layout","输出  1 合图  2 每项单独一张  3 两种都保存",1,1,3,TRUE)
-  preset <- getnum("preset","版式  1 标准  2 放大  3 自定义字号、线宽和 SEM 色带",1,1,3,TRUE)
+  layout <- getnum("layout","出力形式　1  1枚にまとめる　2  項目ごとに作図　3  両方",1,1,3,TRUE)
+  preset <- getnum("preset","表示設定　1  標準　2  大きめ　3  文字サイズ・線の太さ・SEM の帯の濃さを指定",1,1,3,TRUE)
   look <- curve_default(ct,preset==2L)
   adjust <- function(k,label,lo=6,hi=20){
     if(preset==3L || !is.null(config[[k]]))look[[k]] <<- getnum(k,label,look[[k]],lo,hi)
   }
-  adjust("x_pt","横轴刻度（6–20 pt）")
-  adjust("y_pt","纵轴刻度（6–20 pt）")
-  adjust("title_pt","横纵轴名称及单位（6–20 pt）")
-  adjust("legend_pt","组名和样本量（6–20 pt）")
-  if(ct)adjust("day_pt","上方 LD / DD 天数（6–20 pt）")
-  adjust("line_pct","曲线粗细（50–250%，100 为原版）",50,250)
-  adjust("band_pct","SEM 色带深浅（0–300%，0 隐藏，100 为原版）",0,300)
+  adjust("x_pt","横軸の目盛りの文字サイズ（6～20 pt）")
+  adjust("y_pt","縦軸の目盛りの文字サイズ（6～20 pt）")
+  adjust("title_pt","軸ラベルと単位の文字サイズ（6～20 pt）")
+  adjust("legend_pt","群名と個体数の文字サイズ（6～20 pt）")
+  if(ct)adjust("day_pt","図の上部に表示する LD・DD の日付ラベルの文字サイズ（6～20 pt）")
+  adjust("line_pct","線の太さ（50～250%、標準は 100）",50,250)
+  adjust("band_pct","SEM の帯の濃さ（0～300%、0 で非表示、標準は 100）",0,300)
   if(replot){
-    label <- paste0("背景  1 全部  2 浅黄灰  3 黑白条",if(dd)"  4 DD 分色  5 DD 灰黑条" else "")
+    label <- paste0("背景　1  すべて　2  淡い黄色とグレー　3  白黒の帯",if(dd)"  4  DD を濃淡で表示　5  DD をグレーと黒の帯で表示" else "")
     look$background <- getnum("background",label,1,1,if(dd)5 else 3,TRUE)
   }
   list(layout=layout,look=look)
@@ -149,10 +149,10 @@ curve_folder <- function(file,prefix){
     if(dir.create(dest,showWarnings=FALSE))return(dest)
     if(!file.exists(dest))break
   }
-  stop("无法在原结果目录内创建新文件夹，请检查写入权限。",call.=FALSE)
+  stop("元の結果フォルダー内に新しいフォルダーを作成できません。書き込み権限を確認してください。",call.=FALSE)
 }
 curve_done <- function(dest){
-  cat("\n重画完成。原图和原表已保留。\n新结果文件夹  ",dest,"\n",sep="")
+  cat("\n図を描き直しました。元の図と表はそのまま残しています。\n新しい保存先  ",dest,"\n",sep="")
   if(.Platform$OS.type=="windows" && interactive())try(shell.exec(normalizePath(dest)),silent=TRUE)
 }
 
@@ -249,13 +249,13 @@ metrics <- list(
 calc12 <- function(x, blocks, half, method) {
   width <- if(half==0L) 1440L else 720L
   presplit <- identical(method,"presplit")
-  if(presplit && half==0L)ct_stop("拆分文件不能计算全天指标。")
+  if(presplit && half==0L)ct_stop("24時間の指標を求めるには、分割前の記録が必要です。")
   nday <- sum(lengths(blocks))/(if(presplit)720L else 1440L)
   stopifnot(nday>0,nday==floor(nday))
   parts <- list()
   for(ii in blocks){
     a <- x[ii,,drop=FALSE]
-    if(any(!is.finite(a)))ct_stop("所选记录含无法读取的计数，请改用共同完整日。")
+    if(any(!is.finite(a)))ct_stop("読み取れないカウント値があります。全群の記録がそろっている日を選んでください。")
     if(half==0L || presplit){
       # 明期と暗期に分割済みの記録は再分割せず、そのまま DAMrestcalcHd の手順で計算する。
       parts[[length(parts)+1L]] <- list(x=a,rest=ct_rest(a))
@@ -312,9 +312,9 @@ ct_legacy <- function(fit,sub) {
   if(!is.null(fit$legacy_issues)) {
     write.csv(fit$legacy_issues,file.path(sub,"Legacy_status.csv"),row.names=FALSE,
               na="",fileEncoding="UTF-8")
-    cat("Legacy 按 TXT 保留异常状态行的原始计数，详见 Legacy_status.csv。异常行的零无法确认是真实静止。\n")
+    cat("Legacy ではステータス異常の行も元のカウント値を残します。これらの行の 0 は静止を示すとは限りません。詳しくは Legacy_status.csv をご覧ください。\n")
   }
-  if(isTRUE(fit$legacy_short)) cat("未找到额外末行，Legacy 只保存首分钟和完整分箱。\n")
+  if(isTRUE(fit$legacy_short)) cat("記録末尾に追加の1行がないため、Legacy には最初の1分と全データがそろった集計区間だけを保存します。\n")
   note <- c("Legacy  |  旧版对照表", "",
     "AverageSleep.csv 为平均睡眠分钟数，AverageActive.csv 为平均活动计数。",
     "两张表及 Activity_n.csv 和 surviverate.csv 均无表头。前两列为日期、时间。",
@@ -336,7 +336,7 @@ ct_legacy <- function(fit,sub) {
 
   function(z, dates, light_min, out) {
     legacy <- file.path(out, "Legacy")
-    if(!dir.create(legacy)) ct_stop("无法创建 Legacy 目录。")
+    if(!dir.create(legacy)) ct_stop("Legacy フォルダーを作成できませんでした。")
     times <- z[[1]]$t[z[[1]]$rows]
     stopifnot(length(times)==1440L*length(dates),
       all(vapply(z,function(m) identical(m$t[m$rows],times),logical(1))))
@@ -359,7 +359,7 @@ ct_legacy <- function(fit,sub) {
     for(k in seq_along(spans)) {
       ii <- spans[[k]]
       sub <- if(length(spans)==1L) legacy else file.path(legacy,sprintf("Block_%02d",k))
-      if(!dir.exists(sub) && !dir.create(sub)) ct_stop("无法创建旧表分段目录。")
+      if(!dir.exists(sub) && !dir.create(sub)) ct_stop("この区間の従来形式の表を保存するフォルダーを作成できませんでした。")
       extra <- all(vapply(z,function(m) {
         last <- m$rows[tail(ii,1)]
         last < length(m$t) && m$t[last+1L]==m$t[last]+1
@@ -394,7 +394,7 @@ ct_legacy <- function(fit,sub) {
     }
     for(h in if(light_min==720L) 0:2 else 0L) {
       dest <- file.path(legacy,c("LD_24h","LD_Light","LD_Dark")[h+1L])
-      if(!dir.create(dest)) ct_stop("无法创建指标目录。")
+      if(!dir.create(dest)) ct_stop("行動指標の保存先フォルダーを作成できませんでした。")
       for(m in z) {
         blocks <- lapply(spans,function(i) m$rows[i])
         use <- m$rows
@@ -416,33 +416,33 @@ ct_legacy <- function(fit,sub) {
     note <- file.path(legacy,"Legacy_readme.txt")
     if(file.exists(note)) meta_note <- c(meta_note,"",readLines(note,encoding="UTF-8",warn=FALSE))
     writeLines(enc2utf8(meta_note),note,useBytes=TRUE)
-    cat("  Legacy 已保留旧版 30 分钟连续表和原始 32 通道指标表。\n")
-    if(length(spans)>1L) cat("  日期不连续，旧版连续表分段保存在 Legacy/Block_* 中。\n")
-    if(light_min!=720L) cat("  明暗期不是各 12 小时，仅生成全天旧版指标表。\n")
+    cat("  Legacy に従来の30分ごとの連続データと全32チャンネルの指標を保存しました。\n")
+    if(length(spans)>1L) cat("  選択した日付が連続していないため、連続する期間ごとに Legacy/Block_* に保存しました。\n")
+    if(light_min!=720L) cat("  明期・暗期が各12時間ではないため、従来形式の指標は24時間分のみ出力しました。\n")
     invisible(legacy)
   }
 })
 
 ld_saved <- function(path,ask,config=NULL){
   if(!grepl("^(LD_bins|LD_hourly|hourly)[.]csv$",basename(path),ignore.case=TRUE))
-    stop("请选 LD_bins.csv 或旧的 LD_hourly.csv、hourly.csv。",call.=FALSE)
+    stop("LD_bins.csv、LD_hourly.csv、hourly.csv のいずれかを選んでください。",call.=FALSE)
   x <- utils::read.csv(path,fileEncoding="UTF-8-BOM",colClasses="character",
                        na.strings="",check.names=FALSE,comment.char="",fill=FALSE)
-  if(anyDuplicated(names(x)))stop("LD 表的列名重复，请选择原始导出表。",call.=FALSE)
+  if(anyDuplicated(names(x)))stop("LD の表に同じ名前の列があります。最初に出力した表を選んでください。",call.=FALSE)
   if(!"phase" %in% names(x) && "ZT" %in% names(x))
-    message("旧表没有明暗标记，将按 ZT0–12 明期、ZT12–24 暗期绘制。")
-  if(!"bin_min" %in% names(x))cat("逐小时表只保留 60 分钟数据。要还原其他分箱，请选择 LD_bins.csv。\n")
+    message("元の表に明暗の区分がないため、ZT0～12 を明期、ZT12～24 を暗期として作図します。")
+  if(!"bin_min" %in% names(x))cat("1時間ごとの集計表には60分間隔のデータしかありません。他の集計間隔で描き直すには LD_bins.csv を選んでください。\n")
   z <- ld_normalize(x)
-  cat("\n重画 LD 多日平均曲线。沿用原组均值、样本量和 SEM。\n每点 ",z$bin_min[1]," 分钟。\n",sep="")
-  print(unique(z[c("group","n")]),row.names=FALSE)
-  if(anyNA(z$activity_counts_bin))cat("缺测时段保留断线。\n")
+  cat("\n保存済みの群平均、個体数、SEM を使って LD の平均曲線を描き直します。\n1点あたり ",z$bin_min[1],"分。\n",sep="")
+  print(stats::setNames(unique(z[c("group","n")]),c("群名","個体数")),row.names=FALSE)
+  if(anyNA(z$activity_counts_bin))cat("欠測区間では曲線をつなぎません。\n")
   opt <- curve_options(ask,config,replot=TRUE)
   ld_packages()
   out <- curve_folder(path,"LD")
   figs <- ld_export(x,out,preview=interactive() && is.null(config),layout=opt$layout,look=opt$look)
   curve_done(out)
-  if(dir.exists(file.path(dirname(path),"Legacy"))) cat("原结果中的 Legacy 已保留，重画不会改动旧表。\n")
-  else cat("所选汇总表没有配套 Legacy。需要旧表时，请选择原始 Monitor TXT 重新分析。\n")
+  if(dir.exists(file.path(dirname(path),"Legacy"))) cat("元の Legacy フォルダーと表はそのまま残しています。\n")
+  else cat("この集計表に対応する Legacy フォルダーはありません。従来形式の表が必要な場合は、元の Monitor の TXT ファイルから再解析してください。\n")
   invisible(list(folder=out,bins=z,plots=figs))
 }
 
@@ -462,7 +462,7 @@ ld_plot <- function(hourly, style = c("paper", "reference"), colours = NULL, pan
                  "#222222", "#E69F00", "#56B4E9")
     if (ng > length(colours)) colours <- grDevices::hcl.colors(ng, "Dark 3")
   }
-  if (length(colours) < ng) stop("颜色数少于组数。")
+  if (length(colours) < ng) stop("群の数に対して色数が足りません。")
   pal <- setNames(colours[seq_len(ng)], ids)
   paper <- style == "paper"
   # 各点は集計区間の開始時刻に置く。横軸の時刻の並びと明暗期の塗り分けは、従来の1時間ごとの図に合わせる。
@@ -562,8 +562,8 @@ ld_plot <- function(hourly, style = c("paper", "reference"), colours = NULL, pan
 }
 
 ld_export <- function(hourly, folder, colours = NULL, preview = interactive(), layout = 1L, look=curve_default()) {
-  if (length(layout)!=1L || !layout %in% 1:3) stop("输出方式请选择 1、2 或 3。", call.=FALSE)
-  if (!dir.exists(folder)) stop("找不到结果目录。")
+  if (length(layout)!=1L || !layout %in% 1:3) stop("出力形式は 1、2、3 のいずれかを選んでください。", call.=FALSE)
+  if (!dir.exists(folder)) stop("結果フォルダーが見つかりません。")
   save_one <- function(fig, name, kind) {
     h <- attr(fig, "ld_height") / 25.4
     w <- attr(fig,"ld_width") / 25.4
@@ -589,11 +589,11 @@ ld_export <- function(hourly, folder, colours = NULL, preview = interactive(), l
   for (name in names(figs)) {
     save_one(figs[[name]], name, "png")
     tryCatch(save_one(figs[[name]], name, "pdf"),
-             error = function(e) message("PDF 导出失败，已保留 PNG。", conditionMessage(e)))
+             error = function(e) message("PDF の出力に失敗しました。PNG は保存済みです。", conditionMessage(e)))
   }
   if (preview) tryCatch({
     for (fig in figs) print(fig)
-  }, error = function(e) message("请直接查看已保存的图。"))
+  }, error = function(e) message("保存した図を直接開いてご確認ください。"))
   invisible(figs)
 }
 
@@ -608,12 +608,12 @@ ld_damrestcalc <- function(x, minute) {
   if (!is.numeric(x) || !ncol(x) || !n || n != length(minute) ||
       any(!is.finite(x)) || any(x < 0) || any(x != floor(x)) ||
       any(!is.finite(minute)) || any(diff(minute) <= 0))
-    stop("需要按时间升序、非负且没有缺失的分钟数据。", call. = FALSE)
+    stop("欠測値や負の値のない1分ごとのデータを、時刻の昇順でお使いください。", call. = FALSE)
 
   period <- 5L
   blocks <- split(seq_len(n), cumsum(c(TRUE, diff(minute) != 1)))
   if (any(lengths(blocks) %% 1440L != 0L))
-    stop("每个连续区间需要包含完整的 LD 日。", call. = FALSE)
+    stop("連続する区間ごとに、LD 1日単位で記録がそろっている必要があります。", call. = FALSE)
   days <- n / 1440
   rest <- matrix(FALSE, n, ncol(x))
 
@@ -681,24 +681,24 @@ qc_selection <- function(path) {
      any(q$confirmed!="yes") || anyDuplicated(q$file) || anyDuplicated(q$group) ||
      any(!nzchar(q$group)) || any(grepl("^[=+@-]|[[:cntrl:]]",q$group)) ||
      any(q$group %in% c("Day","Phase","Start","End","NA","NaN")) || any(!grepl("^Monitor[0-9]+.*[.]txt$",q$file,ignore.case=TRUE)) ||
-     any(grepl("[/\\\\]",q$file))) stop("请选择本工具已确认的 Channel_selection.csv。",call.=FALSE)
+     any(grepl("[/\\\\]",q$file))) stop("actgraph_auto() で選択内容を確定して保存した Channel_selection.csv を選んでください。",call.=FALSE)
   for(i in seq_len(nrow(q))) {
     s <- q$exclude[i]
-    if(!grepl("^[0-9]+(,[0-9]+)*$",s))stop("名单通道格式错误。",call.=FALSE)
+    if(!grepl("^[0-9]+(,[0-9]+)*$",s))stop("保存したリストのチャンネル番号の書式を確認してください。",call.=FALSE)
     drop <- if(s=="0")integer() else as.integer(strsplit(s,",",fixed=TRUE)[[1]])
     if(any(!drop %in% 1:32)||anyDuplicated(drop)||length(drop)>=32L||q$n[i]!=as.character(32-length(drop)))
-      stop("名单中的删除通道与样本量不一致，请核对。",call.=FALSE)
+      stop("保存したリストの除外チャンネル数と個体数が一致しません。チャンネル番号を確認してください。",call.=FALSE)
   }
   here <- dirname(normalizePath(path,winslash="/"))
   for(root in unique(c(here,dirname(here)))) {
     paths <- file.path(root,q$file)
     if(all(file.exists(paths)) && identical(tolower(unname(tools::md5sum(paths))),tolower(q$md5))) {
-      cat("已核对原始 TXT。名单复核时段为 ",q$start[1]," 至 ",q$end_inclusive[1],"。切换分析天数后请复核。\n",sep="")
-      print(q[c("file","group","exclude","n")],row.names=FALSE)
+      cat("元の TXT ファイルとの照合が完了しました。確認済みの期間 ",q$start[1]," ～ ",q$end_inclusive[1],"。解析期間を変更する場合は、チャンネルを再確認してください。\n",sep="")
+      print(stats::setNames(q[c("file","group","exclude","n")],c("ファイル","群名","除外チャンネル","個体数")),row.names=FALSE)
       return(list(path=paths,q=q))
     }
   }
-  stop("原始文件不存在或内容已变化。请将名单保留在对应 TXT 同目录或其一级子文件夹，重新核对。",call.=FALSE)
+  stop("元の TXT ファイルが見つからないか、内容が変わっています。リストは対応する TXT ファイルと同じフォルダーか、その直下のフォルダーに置いてください。",call.=FALSE)
 }
 
 ld_auto <- function(path = NULL, config = NULL) {
@@ -716,10 +716,10 @@ ld_auto <- function(path = NULL, config = NULL) {
       flush.console()
       s <- readLines(con, n = 1L, warn = FALSE)
       if (!length(s) && nzchar(default))return(default)
-      if (!length(s)) stop("输入已结束。请在 RStudio 中点击 Source，或用 Rscript 运行。", call. = FALSE)
+      if (!length(s)) stop("入力が終了しました。RStudio で Source をクリックするか、Rscript で実行してください。", call. = FALSE)
     }
     s <- trimws(s)
-    if (tolower(s) == "q") stop("已退出。原始数据未改动。", call. = FALSE)
+    if (tolower(s) == "q") stop("終了しました。元のデータは変更していません。", call. = FALSE)
     if (nzchar(s)) s else default
   }
   number <- function(label, default, lo, hi) {
@@ -727,7 +727,7 @@ ld_auto <- function(path = NULL, config = NULL) {
       s <- ask(label, as.character(default))
       if (grepl("^[0-9]+$", s) && as.numeric(s) >= lo && as.numeric(s) <= hi)
         return(as.integer(s))
-      cat(sprintf("  请输入 %d 到 %d 之间的整数。\n", lo, hi))
+      cat(sprintf("  %d～%d の整数を入力してください。\n", lo, hi))
     }
   }
   clock <- function(minutes) sprintf("%02d:%02d", (minutes %/% 60) %% 24, minutes %% 60)
@@ -738,7 +738,7 @@ ld_auto <- function(path = NULL, config = NULL) {
         hm <- as.integer(strsplit(s, ":", fixed = TRUE)[[1]])
         return(60L * hm[1] + hm[2])
       }
-      cat("  请按 24 小时制输入，例如 08:00。\n")
+      cat("  08:00 のように24時間表記で入力してください。\n")
     }
   }
   # 数値、範囲、区切り文字だけを受け付ける。入力文字列を R コードとして実行しない。
@@ -760,8 +760,8 @@ ld_auto <- function(path = NULL, config = NULL) {
     }
     sort(unique(as.integer(ids)))
   }
-  collapse_ids <- function(x) {
-    if (!length(x)) return("无")
+  collapse_ids <- function(x, empty = "なし") {
+    if (!length(x)) return(empty)
     x <- sort(unique(x))
     blocks <- split(x, cumsum(c(TRUE, diff(x) != 1)))
     paste(vapply(blocks, function(b) {
@@ -789,31 +789,31 @@ ld_auto <- function(path = NULL, config = NULL) {
     lines <- readLines(path, warn = FALSE, encoding = "UTF-8")
     line_no <- which(nzchar(trimws(lines)))
     lines <- lines[line_no]
-    if (!length(lines)) fail("文件为空。")
+    if (!length(lines)) fail("ファイルが空です。")
     if (any(lengths(strsplit(lines, "\t", fixed = TRUE)) != 42L))
-      fail("需要 42 列制表符分隔的数据，前 10 列为记录信息，之后为 32 个通道。")
+      fail("タブ区切りの42列のデータが必要です。先頭10列が記録情報、残り32列が各チャンネルのデータです。")
     d <- read.delim(text = lines, header = FALSE, quote = "", comment.char = "",
                     colClasses = "character", strip.white = TRUE, na.strings = c("", "NA"))
     status <- d[[4]]
     status[is.na(status)] <- "(missing)"
     valid <- status == "1"
     if (anyNA(d[, 2:3]) || any(!tolower(d[[8]][valid]) %in% "ct"))
-      fail("日期、时间缺失或有效记录不属于 Ct 格式。")
+      fail("日付または時刻が抜けているか、有効な記録の中に Ct 形式以外のデータがあります。")
     if (any(!grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]:00$", d[[3]])))
-      fail("需要分钟级时间，例如 08:00:00。")
+      fail("時刻は 08:00:00 のように、秒を 00 にしてください。")
     dates <- parse_dates(d[[2]])
-    if (anyNA(dates)) fail("日期格式无法识别。示例为 23 Nov 26。")
+    if (anyNA(dates)) fail("日付の形式を認識できません。23 Nov 26 などの形式をお使いください。")
     # 時刻を分単位の整数で扱い、タイムゾーンや夏時間によるずれを防ぐ。
     mins <- as.numeric(dates) * 1440 + 60 * as.numeric(sub(":.*", "", d[[3]])) +
       as.numeric(sub("^[0-9]+:([0-9]+):00$", "\\1", d[[3]]))
     step <- diff(mins)
-    if (any(step <= 0)) fail("时间戳重复或倒序，请核对原始记录。")
-    if (!any(step == 1)) fail("没有连续的 1 分钟记录。无法判定分钟级睡眠。")
-    if (any(step > 1)) cat("  提示  时间有缺口，含缺口的 LD 日不参与选择，睡眠也不会跨缺口连接。\n")
+    if (any(step <= 0)) fail("時刻が重複しているか、順序が逆になっています。元の記録を確認してください。")
+    if (!any(step == 1)) fail("1分間隔の連続した記録がないため、1分ごとに睡眠を判定できません。")
+    if (any(step > 1)) cat("  時刻の抜けがある LD 日は選択できません。欠測の前後で睡眠バウトをつなぐことはありません。\n")
     raw <- as.matrix(d[, 11:42])
     x <- matrix(suppressWarnings(as.numeric(raw)), ncol = 32L)
     bad <- which(valid & (!is.finite(x) | x < 0 | x != floor(x)), arr.ind = TRUE)
-    if (nrow(bad)) fail(sprintf("第 %d 条记录、通道 %d 计数缺失或异常。请核对，不会自动补零。",
+    if (nrow(bad)) fail(sprintf("%d 件目の記録で、チャンネル %d のカウント値が欠けているか、無効な値になっています。自動で 0 に置き換えないため、元の記録を確認してください。",
                                 bad[1, 1], bad[1, 2]))
     invalid <- !is.finite(x) | x < 0 | x != floor(x)
     if(any(invalid)) x[invalid] <- NA_real_
@@ -831,25 +831,25 @@ ld_auto <- function(path = NULL, config = NULL) {
     freq <- table((m$t - on) %/% 1440)
     as.numeric(names(freq)[freq == 1440L])
   }
-  cat("\n  LD  |  多日活动与睡眠分析  |  DAMrestcalc 统一版\n",
-      "  回车采用方括号中的默认值。输入 Q 后回车可退出。\n",
-      "\n第 1 步 · 新分析选 Monitor TXT 或 Channel_selection.csv，重画选上次结果中的 LD_bins.csv\n",
-      "  兼容 LD_hourly.csv 和 hourly.csv。重画沿用原分组和时间间隔，不需要 TXT。\n", sep = "")
+  cat("\n  LD　活動量と睡眠時間の日内変動（複数日平均・DAMrestcalc）\n",
+      "  Enter キーで [ ] 内の初期値を採用します。終了するには Q を入力して Enter キーを押してください。\n",
+      "\nステップ 1　新しく解析する場合は Monitor の TXT ファイルまたは Channel_selection.csv、図を描き直す場合は前回の LD_bins.csv を選んでください。\n",
+      "  LD_hourly.csv と hourly.csv にも対応しています。再描画には保存済みの群分けと集計間隔を使うため、元の TXT ファイルは不要です。\n", sep = "")
   # RStudio ではファイル選択画面を開く。バッチ処理ではパスを直接指定するか、標準入力を使う。
   if (is.null(path)) {
     if (interactive()) {
       path <- tryCatch(file.choose(), error = function(e) NULL)
       if (!length(path) || is.na(path) || !nzchar(path)) {
-        cat("已取消选择，未改动文件。\n")
+        cat("選択をキャンセルしました。ファイルは変更していません。\n")
         return(invisible(NULL))
       }
     } else {
-      path <- ask("Monitor TXT、目录或 LD_bins.csv")
+      path <- ask("Monitor の TXT ファイル、フォルダー、または LD_bins.csv")
       if (!nzchar(path)) path <- getwd()
     }
   }
   path <- path.expand(gsub("^[\"']|[\"']$", "", path))
-  if (!file.exists(path)) stop("找不到选择的文件或目录，请重新运行 ld_auto()。", call. = FALSE)
+  if (!file.exists(path)) stop("選択したファイルまたはフォルダーが見つかりません。ld_auto() をもう一度実行してください。", call. = FALSE)
   path <- normalizePath(path, winslash = "/", mustWork = TRUE)
   chosen_qc <- NULL
   if(length(path)==1L&&tolower(basename(path))=="channel_selection.csv"){
@@ -864,21 +864,21 @@ ld_auto <- function(path = NULL, config = NULL) {
   paths <- paths[!dir.exists(paths)]
   if (!dir.exists(path)) {
     if (!grepl(pattern, basename(path), ignore.case = TRUE))
-      stop("请选择 Monitor 加编号的 TXT 文件，例如 Monitor24.txt。", call. = FALSE)
+      stop("Monitor24.txt のように Monitor の後に番号が付いた TXT ファイルを選んでください。", call. = FALSE)
     suffix <- function(v) sub("^monitor[0-9]+", "", tolower(basename(v)))
     paths <- paths[suffix(paths) == suffix(path)]
   }
-  if (!length(paths)) stop("该目录中没有同批 Monitor TXT 文件。", call. = FALSE)
+  if (!length(paths)) stop("このフォルダーに同じ実験の Monitor の TXT ファイルが見つかりません。", call. = FALSE)
   ids <- as.numeric(sub("^monitor([0-9]+).*", "\\1", tolower(basename(paths))))
   paths <- paths[order(ids, basename(paths))]
   if(!is.null(chosen_qc))paths <- chosen_qc$path
-  cat("  目录  ", folder, "\n  本批文件  ", paste(basename(paths), collapse = "、"), "\n", sep = "")
+  cat("  フォルダー  ", folder, "\n  対象ファイル  ", paste(basename(paths), collapse = "、"), "\n", sep = "")
   ld_packages()
   monitors <- lapply(paths, function(path) {
-    cat("  读取 ", basename(path), "  ", sep = "")
+    cat("  読み込み中 ", basename(path), "  ", sep = "")
     m <- read_monitor(path)
-    cat(timestamp(m$t[1]), " 至 ", timestamp(tail(m$t, 1)), "  |  ",
-        length(m$t), " 条  |  32 个通道\n", sep = "")
+    cat(timestamp(m$t[1]), " ～ ", timestamp(tail(m$t, 1)), "  |  ",
+        length(m$t), "行　32チャンネル\n", sep = "")
     m
   })
 
@@ -890,49 +890,49 @@ ld_auto <- function(path = NULL, config = NULL) {
                time=timestamp(m$t[i]), status=m$status[i], minute=m$t[i])
   }))
   if (!is.null(issues)) {
-    cat("  以下记录没有有效读数。第 4 列是整台 Monitor 的状态。\n")
+    cat("  以下の記録には有効な測定値がありません。第4列は Monitor 全体の状態を示します。\n")
     for (i in seq_len(min(8L,nrow(issues)))) {
       d <- issues[i, ]
-      cat("  ", d$file, "  第 ", d$line, " 行  ", d$time, "  状态 ", d$status, "\n", sep="")
+      cat("  ", d$file, "  行番号 ", d$line, "  ", d$time, "  ステータス ", d$status, "\n", sep="")
     }
-    if (nrow(issues)>8) cat("  仅显示前 8 条。全部异常将写入 LD_status.csv。\n")
-    if ("50" %in% issues$status) cat("  状态 50 表示与供电接口连接异常。不会把无效的零计为睡眠。\n")
+    if (nrow(issues)>8) cat("  先頭の8件のみ表示しています。異常のある記録はすべて LD_status.csv に出力します。\n")
+    if ("50" %in% issues$status) cat("  ステータス 50 は電源インターフェースの接続異常です。無効な 0 は睡眠として数えません。\n")
   }
-  cat("\n第 2 步 · 核对光暗周期，选择每个点代表的分钟数\n")
+  cat("\nステップ 2　明暗周期の確認と集計間隔の指定\n")
   # 第10列に記録された明暗の切り替わりを表示し、実験で設定した点灯・消灯時刻と照合できるようにする。
   m <- monitors[[1]]
   if (length(m$light)>1 && all(m$light[m$status=="1"] %in% c("0", "1"))) {
     changes <- head(which(m$light[-1] != m$light[-length(m$light)]) + 1L, 4L)
-    if (length(changes)) cat("  首个文件第 10 列的前几次切换  ",
+    if (length(changes)) cat("  先頭ファイルの第10列で最初に確認された明暗の切り替わり  ",
       paste(paste0(clock(m$t[changes]), "→", m$light[changes]), collapse = "  "), "\n", sep = "")
   }
-  cat("  请按实验设定输入。开灯是 ZT0，次日开灯前一分钟为当天最后一分钟。\n")
+  cat("  実験で設定した時刻を入力してください。点灯時刻を ZT0 とし、翌日の点灯1分前までを1日とします。\n")
   repeat {
-    on <- ask_clock("每天几点开灯", "08:00")
+    on <- ask_clock("毎日の点灯時刻", "08:00")
     repeat {
-      off <- ask_clock("每天几点关灯", clock(on + 720))
+      off <- ask_clock("毎日の消灯時刻", clock(on + 720))
       light_min <- (off - on) %% 1440L
       if (light_min > 0L) break
-      cat("  开灯和关灯不能为同一时刻。请重新输入。\n")
+      cat("  点灯時刻と消灯時刻が同じです。異なる時刻を入力してください。\n")
     }
     days <- sort(Reduce(intersect, lapply(monitors, complete_days, on = on)))
     if (length(days)) break
-    cat("  所有组没有共同的完整 LD 日。请核对记录或改开灯时间，输入 Q 退出。\n")
+    cat("  全群で記録がそろった LD 日がありません。記録を確認するか、点灯時刻を変更してください。Q で終了します。\n")
   }
-  cat("  睡眠固定使用 DAMrestcalc 的 5 分钟规则。分箱只改变图中每个点的统计时长。\n")
+  cat("  睡眠は DAMrestcalc の5分ルールで判定します。集計間隔を変えても、判定基準は変わりません。\n")
   widths <- seq_len(720L)
   widths <- widths[1440L %% widths == 0L & light_min %% widths == 0L]
   default_bin <- max(widths[widths <= 60L])
   repeat {
-    bin <- number("每个点汇总几分钟，例如 5、10、15、30、60", default_bin, 1, 720)
+    bin <- number("1点あたりの集計時間（分）　例 5、10、15、30、60", default_bin, 1, 720)
     if (bin %in% widths) break
-    cat("  每段须能整分明期与暗期。可输入 ", paste(widths, collapse = "、"), "。\n", sep = "")
+    cat("  明期と暗期の両方を割り切れる集計間隔を選んでください。選択できる値（分） ", paste(widths, collapse = "、"), "。\n", sep = "")
   }
-  cat(sprintf("  每组 %d 个点。第一个时段从 %s 开始，到 %s 之前结束。\n",
+  cat(sprintf("  各群 %d 点。最初の集計区間は %s から %s の直前までです。\n",
               1440L %/% bin, clock(on), clock(on + bin)))
-  cat("  保留所选通道的实测零值，不自动截掉末尾静止。请根据实验记录排除无效通道。\n")
+  cat("  記録末尾の静止も含め、選択したチャンネルの実測値 0 はそのまま使います。実験記録を基に無効なチャンネルを除外してください。\n")
 
-  cat("\n第 3 步 · 选择统计天数\n")
+  cat("\nステップ 3　解析日の選択\n")
   if (!is.null(issues)) {
     issues$day_no <- (issues$minute - on) %/% 1440
     issues$ld_day <- as.character(as.Date(issues$day_no,origin="1970-01-01"))
@@ -942,20 +942,20 @@ ld_auto <- function(path = NULL, config = NULL) {
   }
   for (i in seq_along(days)) {
     t0 <- days[i] * 1440 + on
-    flag <- if (days[i] %in% issues$day_no) "  [含异常记录]" else ""
-    cat(sprintf("  第 %d 天   %s 到 %s%s\n", i, timestamp(t0), timestamp(t0 + 1439),flag))
+    flag <- if (days[i] %in% issues$day_no) "  [異常のある記録を含む]" else ""
+    cat(sprintf("  %d 日目　%s ～ %s%s\n", i, timestamp(t0), timestamp(t0 + 1439),flag))
   }
-  cat("  连续多天请先填起始日，再输入天数。1-3 选前三天，1,3 只选第 1、3 天。\n")
+  cat("  連続した日を選ぶ場合は、開始日の番号、日数の順に入力します。1-3 で最初の3日間、1,3 で1日目と3日目だけを選ぶこともできます。\n")
   repeat {
-    first <- ask("起始日编号或指定日期编号列表", "1")
+    first <- ask("開始日の番号または解析する日の番号の一覧", "1")
     chosen <- parse_ids(first, length(days))
     if (!length(chosen)) {
-      cat("  请从上方日期编号中选择。\n")
+      cat("  上の一覧にある日番号を指定してください。\n")
       next
     }
     if (grepl("^[0-9]+$", first)) {
       maxdays <- length(days) - chosen + 1L
-      n <- number(sprintf("从第 %d 天起统计几天（最多 %d 天）", chosen, maxdays),
+      n <- number(sprintf("%d 日目から何日分を解析しますか？（最大 %d 日）", chosen, maxdays),
                   maxdays, 1, maxdays)
       chosen <- seq.int(chosen, length.out = n)
     }
@@ -966,13 +966,13 @@ ld_auto <- function(path = NULL, config = NULL) {
   nd <- length(dates)
   if (!is.null(issues)) issues$selected_day <- issues$day_no %in% days[chosen]
   idx <- unlist(lapply(start_minutes, function(t0) t0 + 0:1439), use.names = FALSE)
-  cat("  已选 ", nd, " 天  ", paste(dates, collapse = ", "), "\n", sep = "")
-  if (any(diff(days[chosen]) != 1)) cat("  所选日期不连续。各连续区间分别按 DAMrestcalc 判定，不跨缺口连接，按天等权平均。\n")
+  cat("  選択した日数 ", nd, "日  ", paste(dates, collapse = ", "), "\n", sep = "")
+  if (any(diff(days[chosen]) != 1)) cat("  選択した日付が連続していないため、DAMrestcalc で連続する期間ごとに睡眠を判定します。欠測の前後はつながず、各日を同じ重みで平均します。\n")
 
-  cat("\n第 4 步 · 逐组删除通道（仅从本次统计中排除）\n",
-      "  输入 1,3,5-8 表示删除 1、3 和 5 至 8。也支持中文逗号和空格。\n",
-      "  直接回车保留全部。Z 删除提示的全零通道，Z,2,9 可再删除 2 和 9。\n",
-      "  全零通道若保留会计为全天睡眠，请结合实验记录判断。输入 S 跳过整组。\n", sep = "")
+  if (!is.null(chosen_qc)) cat("\nステップ 4　Channel_selection.csv の群名と除外チャンネルを使います。\n") else cat("\nステップ 4　群ごとに今回の解析から除外するチャンネルを指定\n",
+      "  1,3,5-8 と入力すると、1、3、5～8 番が除外されます。空白や全角の読点も使えます。\n",
+      "  Enter キーで全チャンネルを残します。Z で全期間 0 のチャンネルを除外し、Z,2,9 ならさらに 2 番と 9 番も除外します。\n",
+      "  全期間 0 のチャンネルを残すと、終日睡眠として集計されます。実験記録を確認してください。S で群全体をスキップします。\n", sep = "")
   for (i in seq_along(monitors)) {
     m <- monitors[[i]]
     r <- match(idx, m$t)
@@ -988,43 +988,43 @@ ld_auto <- function(path = NULL, config = NULL) {
     labels <- character()
     for (i in seq_along(monitors)) {
       m <- monitors[[i]]
-      cat(sprintf("\n  [%d/%d] %s  |  通道 1-32\n", i, length(monitors), m$file))
-      cat("  所选时间内有效读数全为零的通道  ", collapse_ids(m$zero), "\n", sep = "")
-      if (length(m$partial)) cat("  部分整天为零的通道（请核查）  ", collapse_ids(m$partial), "\n", sep = "")
+      cat(sprintf("\n  [%d/%d] %s　チャンネル 1～32\n", i, length(monitors), m$file))
+      cat("  選択期間中の有効な記録がすべて 0 のチャンネル  ", collapse_ids(m$zero), "\n", sep = "")
+      if (length(m$partial)) cat("  一部の日に終日 0 だったチャンネル（要確認）  ", collapse_ids(m$partial), "\n", sep = "")
       repeat {
-        label <- if(!is.null(chosen_qc))chosen_qc$q$group[i] else ask("图上显示的组名", tools::file_path_sans_ext(m$file))
+        label <- if(!is.null(chosen_qc))chosen_qc$q$group[i] else ask("図に表示する群名", tools::file_path_sans_ext(m$file))
         if (!label %in% labels && !grepl("^[=+@-]|[[:cntrl:]]", label)) break
-        cat("  组名须唯一，且不能以 =、+、@、- 开头。\n")
+        cat("  他の群と重複しない群名を指定してください。先頭に =、+、@、- は使えません。\n")
       }
       repeat {
-        s <- if(!is.null(chosen_qc))chosen_qc$q$exclude[i] else ask(paste0("要从 ", label, " 删除哪些通道？回车全保留"))
+        s <- if(!is.null(chosen_qc))chosen_qc$q$exclude[i] else ask(paste0("「", label, "」から除外するチャンネル（Enter ですべて残す）"))
         if(identical(s,"0"))s <- ""
         remove <- if (toupper(s) == "S") 1:32 else parse_ids(s, 32L, m$zero)
         if (!is.null(remove) && (length(remove) < 32 || toupper(s) == "S")) break
-        cat("  请输入 1 到 32 以内的编号或升序范围。若要跳过整个组，请输入 S。\n")
+        cat("  1～32 の番号か、小さい番号から順に範囲を指定してください。群全体をスキップする場合は S を入力します。\n")
       }
       keep <- setdiff(1:32, remove)
       if (length(keep)) labels <- c(labels, label)
       monitors[[i]]$name <- label
       monitors[[i]]$keep <- keep
-      cat("  保留 ", length(keep), " 个通道  ", collapse_ids(keep), "\n", sep = "")
+      cat("  残すチャンネル数 ", length(keep), "チャンネル  ", collapse_ids(keep), "\n", sep = "")
     }
     active <- Filter(function(m) length(m$keep) > 0L, monitors)
     if (!length(active)) {
-      cat("  至少保留一组。请重新选择通道。\n")
+      cat("  少なくとも1群は残してください。チャンネルを選び直してください。\n")
       next
     }
-    cat("\n第 5 步 · 确认并生成结果\n")
-    cat(sprintf("  %d 天  |  开灯 %s  |  关灯 %s  |  DAMrestcalc 5 分钟规则\n",
+    cat("\nステップ 5　設定を確認して解析を実行\n")
+    cat(sprintf("  %d 日間　点灯 %s　消灯 %s　DAMrestcalc の5分ルール\n",
                 nd, clock(on), clock(off)))
-    cat(sprintf("  每点 %d 分钟，每组 %d 个点。两项指标共用通道，先跨天再跨个体求均值和 SEM。\n",
+    cat(sprintf("  1点あたり %d 分、各群 %d 点。活動量と睡眠には同じチャンネルを使います。個体ごとに日をまたいで平均し、その値から群平均と SEM を求めます。\n",
                 bin, 1440L %/% bin))
-    cat("  所选 LD 日  ", paste(dates, collapse = ", "), "\n", sep = "")
+    cat("  選択した LD の日付  ", paste(dates, collapse = ", "), "\n", sep = "")
     for (m in active) {
       z <- intersect(m$keep, m$zero)
-      cat(sprintf("  %s  →  %s   n = %d   排除 %s\n", m$file, m$name,
+      cat(sprintf("  %s  →  %s   n = %d　除外チャンネル  %s\n", m$file, m$name,
                   length(m$keep), collapse_ids(setdiff(1:32, m$keep))))
-      if (length(z)) cat("    注意，仍保留全零通道  ", collapse_ids(z), "\n", sep = "")
+      if (length(z)) cat("    全期間 0 のまま解析に含まれるチャンネル  ", collapse_ids(z), "\n", sep = "")
     }
     bad_days <- numeric()
     if (!is.null(issues)) {
@@ -1034,26 +1034,26 @@ ld_auto <- function(path = NULL, config = NULL) {
     good <- !(days[chosen] %in% bad_days)
     by_bin <- FALSE
     if (any(!good)) {
-      cat("  所选组中有采集异常的 LD 日  ", paste(dates[!good], collapse=", "), "\n", sep="")
+      cat("  選択した群で記録に異常があった LD の日付  ", paste(dates[!good], collapse=", "), "\n", sep="")
       if (any(good)) {
-        cat("  C  各组统一排除上述日期，曲线与统计表都用 ", sum(good), " 个完整日。\n", sep="")
-        cat("  B  曲线按时段取各组共同有效的日期，日均总量与 12 项指标只用完整日。\n")
+        cat("  C  上記の日を全群から除外。図と集計表の両方に、全群で記録がそろった ", sum(good), "日分を使用します。\n", sep="")
+        cat("  B  曲線は集計区間ごとに全群の記録がそろった日を使用。日ごとの合計と12指標には完全な日のみを使います。\n")
       } else {
-        cat("  没有共同完整日。B 仅绘制有效时段，缺测处留空，不计算全天总量和 12 项指标。\n")
+        cat("  全群で記録がそろった日がありません。B では有効な区間だけを描き、欠測箇所は空白にします。1日分の合計と12指標は算出しません。\n")
       }
       repeat {
-        mode <- toupper(ask("选择处理方式，Q 退出", if (any(good)) "C" else "B"))
+        mode <- toupper(ask("記録の異常の扱いを選んでください（Q で終了）", if (any(good)) "C" else "B"))
         if (mode=="B" || (mode=="C" && any(good))) break
-        cat("  请输入上面列出的选项。\n")
+        cat("  上に表示された選択肢から選んでください。\n")
       }
       by_bin <- mode=="B"
-      if (by_bin) cat("  各组同时排除受影响的时段，曲线表 days 列显示每个点实际使用的天数。\n")
-      cat("  全天统计使用 ", sum(good), " 天  ", paste(dates[good], collapse=", "), "\n", sep="")
-    } else if (!is.null(issues)) cat("  所选组和日期内无异常读数，可以正常统计。\n")
-    ans <- toupper(ask("回车开始分析，输入 N 重新选择组名和通道", "Y"))
+      if (by_bin) cat("  異常のある区間は全群から除外します。各点の集計に使った日数は days 列で確認できます。\n")
+      cat("  24時間の集計に使う日数 ", sum(good), "日  ", paste(dates[good], collapse=", "), "\n", sep="")
+    } else if (!is.null(issues)) cat("  選択した群と日付には無効な記録がありません。そのまま解析を進めます。\n")
+    ans <- toupper(ask("Enter  解析を開始　N  群名とチャンネルを変更", "Y"))
     if (ans %in% c("Y", "YES")) break
     chosen_qc <- NULL
-    if (!ans %in% c("N", "NO")) cat("  未确认，回到通道选择。\n")
+    if (!ans %in% c("N", "NO")) cat("  チャンネルの選択に戻ります。\n")
   }
 
   # 1分ごとに休息を判定してから区間ごとに集計する。各列は1個体の1日分の記録に対応する。
@@ -1163,7 +1163,7 @@ ld_auto <- function(path = NULL, config = NULL) {
     })
     invalid <- Reduce("|", lapply(trials, function(a) !complete.cases(a$rest, a$activity)))
     if (!any(colSums(matrix(invalid,nrow=bin))==0L))
-      stop("所选时间没有可用的完整时段，请重新选择日期或减小分箱。",call.=FALSE)
+      stop("選択期間にデータのそろった集計区間がありません。日付を選び直すか、集計間隔を短くしてください。",call.=FALSE)
     curve_results <- lapply(seq_along(active), function(j) {
       fit <- trials[[j]]
       fit$activity[invalid, ] <- NA_real_
@@ -1196,7 +1196,7 @@ ld_auto <- function(path = NULL, config = NULL) {
     out <- paste0(base, "_", counter)
   }
   if (!dir.create(out, showWarnings = FALSE))
-    stop("无法新建结果文件夹。请把原始数据复制到有写入权限的目录再运行。", call. = FALSE)
+    stop("結果フォルダーを作成できません。元のデータを書き込み可能なフォルダーにコピーし、もう一度実行してください。", call. = FALSE)
   # Excel で中国語の群名が文字化けしないよう、BOM 付き UTF-8 で保存する。
   # 1チャンネルだけの場合、SEM は空欄とする。
   save_csv <- function(d, filename) {
@@ -1221,7 +1221,7 @@ ld_auto <- function(path = NULL, config = NULL) {
     report$action <- ifelse(!report$selected_day | !report$active_group, "outside selection",
                            if (by_bin) "omit affected bins and skip day for daily metrics" else "omit day")
     save_csv(report,"LD_status.csv")
-    cat("  文件中全部状态异常明细见 LD_status.csv。\n")
+    cat("  ファイル内の無効な記録はすべて LD_status.csv で確認できます。\n")
   }
   settings <- c(
     "LD 活动与睡眠分析", paste("绘图输出", c("合图","每项单图","合图与单图")[layout]), paste("LD 日（以开灯日期命名）", paste(dates, collapse = ", ")),
@@ -1249,10 +1249,10 @@ ld_auto <- function(path = NULL, config = NULL) {
     "", "文件与通道选择")
   for (m in monitors) {
     settings <- c(settings, paste0(m$file, "  /  ", m$name, "  /  n = ", length(m$keep)),
-                  paste("  保留", collapse_ids(m$keep)),
-                  paste("  排除", collapse_ids(setdiff(1:32, m$keep))),
-                  paste("  全程为零", collapse_ids(m$zero)),
-                  paste("  部分整天为零", collapse_ids(m$partial)))
+                  paste("  保留", collapse_ids(m$keep, "无")),
+                  paste("  排除", collapse_ids(setdiff(1:32, m$keep), "无")),
+                  paste("  全程为零", collapse_ids(m$zero, "无")),
+                  paste("  部分整天为零", collapse_ids(m$partial, "无")))
   }
   if (!is.null(issues)) settings <- c(settings,"","采集状态与有效天数",
     paste("用户选择",paste(selected_dates,collapse=", ")),
@@ -1263,35 +1263,35 @@ ld_auto <- function(path = NULL, config = NULL) {
   settings <- c(settings,"","Legacy 旧版对照表按所选日期保留原始计数。旧版连续曲线固定为 30 分钟，详见 Legacy/Legacy_readme.txt。")
   writeLines(enc2utf8(settings), file.path(out, "LD_settings.txt"), useBytes = TRUE)
   tryCatch(ld_legacy(legacy_input,selected_dates,light_min,out),error=function(e){
-    msg <- paste("Legacy 导出未完成。请勿使用未完成的旧表。",conditionMessage(e))
+    msg <- paste("従来形式の表をすべて出力できませんでした。未完成の表は使用しないでください。",conditionMessage(e))
     message(msg)
     writeLines(enc2utf8(msg),file.path(out,"Legacy_ERROR.txt"),useBytes=TRUE)
   })
 
   # どちらの作図スタイルでも、指定した区間幅で集計した同じ表を使う。
   ld_export(bins, out, layout=layout,look=opt$look)
-  if (by_bin) cat("  曲线各点实际有效日数为 ",min(bins$days)," 至 ",max(bins$days),
-                  "，请查看 LD_bins.csv 的 days 列。\n",sep="")
+  if (by_bin) cat("  各点の集計に使った日数は ",min(bins$days)," ～ ",max(bins$days),
+                  "日です。LD_bins.csv の days 列をご覧ください。\n",sep="")
   if (nd==0L) {
-    cat("  没有共同完整日，已输出曲线和分箱表，跳过全天统计与 12 项指标。\n结果文件夹  ",out,"\n")
+    cat("  全群で記録がそろった日がないため、曲線と区間ごとの集計表だけを出力しました。24時間の集計と12指標の算出は省略しました。\n保存先  ",out,"\n")
     return(invisible(list(folder=out,daily=NULL,hourly=hourly,dam=NULL,bins=bins)))
   }
-  cat("\n完成  |  每个保留通道的 ",nd," 个完整日的日均值，再按组求平均\n",sep="")
+  cat("\n解析が完了しました。各個体について ",nd,"日分を平均し、その値から群平均を求めました。\n",sep="")
   for (i in seq_len(nrow(daily))) {
-    cat(sprintf("  %s   n = %d   活动 %.2f 次/天   睡眠 %.2f 分钟/天\n",
+    cat(sprintf("  %s   n = %d　活動量 %.2f カウント/日　睡眠時間 %.2f 分/日\n",
                 daily$group[i], daily$n[i], daily$activity_counts[i], daily$sleep_min[i]))
   }
-  cat("\n结果文件夹  ", out, "\n",
-      "  LD 为黑白光暗条版，LD_reference 为浅黄、浅灰背景版，均有 PNG 和 PDF。\n",
-      if(layout!=1L)"  单图文件以 _activity（活动）或 _sleep（睡眠）结尾。\n" else "",
-      "  LD_DAMrestcalc.csv     每个保留通道的旧版 12 项指标（休息时间按小时）\n",
-      "  LD_daily.csv           各组全天、明期、暗期的日均值和 SEM\n",
-      "  LD_bins.csv            本次图中每个点的均值和 SEM（每段 ", bin, " 分钟）\n",
-      "  LD_channel_bins.csv    每个保留通道在各时段的多日平均\n",
-      "  LD_hourly.csv          固定 60 分钟表，用于对照旧版\n",
-      "  LD_channel_means.csv   每个保留通道的多日平均\n",
-      "  LD_channel_days.csv    每个保留通道逐日的明期、暗期和全天总量\n",
-      "  LD_settings.txt        分析参数、日期与通道记录\n", sep = "")
+  cat("\n保存先  ", out, "\n",
+      "  LD は白黒の帯、LD_reference は淡い黄色とグレーの背景で明暗を示します。どちらも PNG と PDF で保存しました。\n",
+      if(layout!=1L)"  個別の図のファイル名には、末尾に _activity または _sleep が付きます。\n" else "",
+      "  LD_DAMrestcalc.csv     採用した各チャンネルの従来の12指標（休息時間は時間単位）\n",
+      "  LD_daily.csv           24時間・明期・暗期別の群平均と SEM\n",
+      "  LD_bins.csv            図の各点の平均値と SEM（1点あたり ", bin, "分）\n",
+      "  LD_channel_bins.csv    採用した各チャンネルの集計区間ごとの複数日平均\n",
+      "  LD_hourly.csv          従来の結果との照合用に1時間ごとに集計したデータ\n",
+      "  LD_channel_means.csv   採用した各チャンネルの複数日平均\n",
+      "  LD_channel_days.csv    チャンネルごとの明期・暗期・24時間の日別合計\n",
+      "  LD_settings.txt        解析条件、対象日、チャンネルの記録\n", sep = "")
   invisible(list(folder = out, daily = daily, hourly = hourly, dam = dam, bins = bins))
 }
 
@@ -1324,6 +1324,7 @@ ld_auto <- function(path = NULL, config = NULL) {
 ld_plot = "bf5d174aca05d4dcc786381371766891"))
   known <- c(known, c(ld_auto = "c877a97692dc375dbafaba51207e9321"))
   known <- c(known, c(ld_auto = "a9c0825836d604fd962298ae766dcb22"))
+  known <- c(known, ld_auto = "1b62531250a2a10e41b0d001e35e285e", ld_auto = "9d414507088c5b99fd5178947401c220", ld_auto = "e6b8ff5baf9e5c44ae7e55cca7071ec1")
   install <- function(private, entry) {
     present <- function(k) exists(k, envir=target, inherits=FALSE)
     item <- function(where, k) get(k, envir=where, inherits=FALSE)
@@ -1339,8 +1340,8 @@ ld_plot = "bf5d174aca05d4dcc786381371766891"))
     }
     existing <- present(entry)
     if (existing && !same(entry)) {
-      message("已保留工作区中不同版本的 ", entry,
-              "，该模块未替换。可在新的 R 会话中加载本文件。")
+      message("ワークスペースに別のバージョンがあるため、次の関数は置き換えませんでした。 ", entry,
+              "。このファイルを使うには、新しい R セッションで再度 Source をクリックしてください。")
       return(invisible(FALSE))
     }
     helpers <- setdiff(ls(envir=private, all.names=TRUE), entry)
@@ -1351,11 +1352,11 @@ ld_plot = "bf5d174aca05d4dcc786381371766891"))
     assign(entry, item(private, entry), envir=target)
     if (length(matched)) rm(list=matched, envir=target, inherits=FALSE)
     if (length(kept)) {
-      message("已保留工作区的同名对象  ", paste(kept, collapse=", "),
-              "。本向导使用自带版本。")
+      message("ワークスペースにある次の同名オブジェクトはそのまま残しました。  ", paste(kept, collapse=", "),
+              "。このスクリプトでは内蔵のものを使います。")
     }
-    message("已加载  ", entry, "()", " 1.8（保留 Legacy，选 LD_bins.csv 重画）",
-            if (length(matched)) paste0("    已收起 ", length(matched), " 个旧辅助对象") else "")
+    message("読み込み完了　", entry, "()", " 1.8（従来形式の表も保存。図を描き直す場合は LD_bins.csv を選択）",
+            if (length(matched)) paste0("    整理した旧バージョンの補助オブジェクト ", length(matched), "個") else "")
     invisible(TRUE)
   }
   install(ld, "ld_auto")

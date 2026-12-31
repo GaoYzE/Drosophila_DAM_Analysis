@@ -1,6 +1,8 @@
 # Drosophila activity and sleep analysis
 
-These four R scripts process one-minute activity counts from Drosophila Activity Monitors (DAM). The source comments and this guide are in English. The interactive prompts remain in Chinese.
+These four R scripts process one-minute activity counts from Drosophila Activity Monitors (DAM). The scripts provide English prompts, warnings and error messages. To switch from another edition in RStudio, choose **Session → Restart R** and source the English scripts. The commands, calculations and file formats are the same across all three editions. Some worksheet names, notes in exported files and legacy text retain their original wording. R, RStudio and third-party packages may use a different language.
+
+> DAM Auto’s console prompts, warnings and error messages were translated from Chinese into English and Japanese using AI.
 
 ## Getting started
 

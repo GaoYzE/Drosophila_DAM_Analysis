@@ -41,9 +41,9 @@ ct_read <- function(path) {
     lines <- readLines(path, warn = FALSE, encoding = "UTF-8")
     line_no <- which(nzchar(trimws(lines)))
     lines <- lines[line_no]
-    if (!length(lines)) fail("文件为空。")
+    if (!length(lines)) fail("This file is empty.")
     if (any(lengths(strsplit(lines, "\t", fixed = TRUE)) != 42L))
-      fail("需要 42 列制表符分隔的数据，前 10 列为记录信息，之后为 32 个通道。")
+      fail("Expected 42 tab-separated columns, with 10 fields of recording information followed by 32 channels.")
     d <- read.delim(text = lines, header = FALSE, quote = "", comment.char = "",
                     colClasses = "character", strip.white = TRUE, na.strings = c("", "NA"))
     # Column 4 gives the monitor status. Only code 1 indicates a successful read (DAMSystem3
@@ -52,22 +52,22 @@ ct_read <- function(path) {
     status[is.na(status)] <- "(missing)"
     valid <- status=="1"
     if (anyNA(d[, 2:3]) || any(!tolower(d[[8]][valid]) %in% "ct"))
-      fail("日期、时间缺失或有效记录不属于 Ct 活动计数格式。")
+      fail("A date or time is missing, or a valid record is not in Ct activity count format.")
     if (any(!grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]:00$", d[[3]])))
-      fail("需要分钟级时间，例如 08:00:00。")
+      fail("Use whole-minute timestamps such as 08:00:00.")
     dates <- parse_dates(d[[2]])
-    if (anyNA(dates)) fail("日期格式无法识别。示例为 23 Nov 26。")
+    if (anyNA(dates)) fail("Unrecognised date format. An example of a valid date is 23 Nov 26.")
     # Use integer minutes to avoid shifts due to local time zones or daylight saving time.
     mins <- as.numeric(dates) * 1440 + 60 * as.numeric(sub(":.*", "", d[[3]])) +
       as.numeric(sub("^[0-9]+:([0-9]+):00$", "\\1", d[[3]]))
     step <- diff(mins)
-    if (any(step <= 0)) fail("时间戳重复或倒序，请核对原始记录。")
-    if (!length(step) || any(step != 1)) fail("需要连续的一分钟数据，有时间缺口时请先核对记录。")
+    if (any(step <= 0)) fail("Timestamps are duplicated or out of order. Check the original recording.")
+    if (!length(step) || any(step != 1)) fail("This analysis needs continuous one-minute readings. Check the original recording for gaps.")
     raw <- as.matrix(d[, 11:42])
     x <- matrix(suppressWarnings(as.numeric(raw)), ncol = 32L)
     invalid_count <- !is.finite(x) | x < 0 | x != floor(x)
     bad <- which(valid & invalid_count, arr.ind = TRUE)
-    if (nrow(bad)) fail(sprintf("第 %d 条记录、通道 %d 计数缺失或异常。请核对，不会自动补零。",
+    if (nrow(bad)) fail(sprintf("Record %d, channel %d has a missing or invalid count. Check the original value. It will not be replaced with zero.",
                                 bad[1, 1], bad[1, 2]))
     # Legacy exports retain the original counts regardless of monitor status. Leave invalid or
     # nonnumeric counts missing.
@@ -94,7 +94,7 @@ ct_delete <- function(x) {
 ct_stop <- function(...) stop(...,call.=FALSE)
 ct_clock <- function(s) {
   if(length(s)!=1L || !grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]$",s))
-    ct_stop("请输入 24 小时制时间，例如 08:00。")
+    ct_stop("Enter a time in 24-hour format, e.g. 08:00.")
   sum(as.numeric(strsplit(s,":")[[1]])*c(60,1))
 }
 ct_time <- function(m) as.POSIXct(m*60,origin="1970-01-01",tz="UTC")
@@ -121,28 +121,28 @@ ct_issues <- function(z,rows=NULL,b=NULL) {
 }
 ct_show_issues <- function(report) {
   if(is.null(report)) return(invisible(NULL))
-  cat("第 4 列有 ",nrow(report)," 条无效记录，涉及 ",length(unique(report$time))," 个不同的分钟。\n",sep="")
+  cat("Invalid records flagged in column 4  ",nrow(report),"    Minutes affected  ",length(unique(report$time)),".\n",sep="")
   for(i in seq_len(min(nrow(report),6))) {
     d <- report[i,]
-    cat("  ",d$file,"  第 ",d$line," 行  ",d$time,"  状态 ",d$status,
-        if(!is.null(d$bin_start)) paste0("  所在时段 ",d$bin_start," 至 ",d$bin_end),"\n",sep="")
+    cat("  ",d$file,"  line ",d$line,"  ",d$time,"  status ",d$status,
+        if(!is.null(d$bin_start)) paste0("  bin ",d$bin_start," to ",d$bin_end),"\n",sep="")
   }
-  if(nrow(report)>6) cat("仅显示前 6 条。\n")
-  if("50" %in% report$status) cat("状态 50 表示与供电接口失去连接，该分钟没有有效读数。\n")
+  if(nrow(report)>6) cat("Only the first six records are shown.\n")
+  if("50" %in% report$status) cat("Status 50 indicates a lost connection to the power supply interface. No valid reading is available for that minute.\n")
 }
 ct_quiet <- function(x) {
   which(colSums(!is.na(x))>0 & colSums(x,na.rm=TRUE)==0)
 }
 ct_check <- function(z) {
-  if(!length(z)) ct_stop("未找到 Monitor 文件。")
+  if(!length(z)) ct_stop("No Monitor files were found.")
   if(any(!vapply(z,function(d) identical(d$t,z[[1]]$t),logical(1))))
-    ct_stop("各组起止时间不完全一致，请先选取相同时间段。")
+    ct_stop("The groups have different start or end times. Select the same time range for all groups.")
 }
 ct_days <- function(z,on) {
   ct_check(z)
   t <- z[[1]]$t
   first <- which(t%%1440==ct_clock(on))[1]
-  if(is.na(first) || length(t)-first+1<1440) ct_stop("按此起点无法截取完整的 24 小时。")
+  if(is.na(first) || length(t)-first+1<1440) ct_stop("There are fewer than 24 hours of data from this start time.")
   days <- (length(t)-first+1L)%/%1440L
   i <- first-1L+seq_len(1440L*days)
   # Column 10 suggests the initial number of LD days. The experimental lighting schedule takes
@@ -222,14 +222,14 @@ ct_compute <- function(z, groups, exclude, bin_min=30, ld_days=NULL, on="08:00",
   if(is.null(end_day)) end_day <- span$days
   if(is.null(ld_days)) ld_days <- span$ld
   if(length(ld_days)!=1 || is.na(ld_days) || !ld_days %in% 0:span$days)
-    ct_stop("请根据灯控记录指定全文件开头连续的 LD 天数。")
+    ct_stop("Check your lighting schedule and enter the number of consecutive LD days at the start of the recording.")
   if(!start_day %in% seq_len(span$days) || !end_day %in% start_day:span$days)
-    ct_stop("所选天数超出完整记录。")
-  if(!bin_min %in% c(1,5,10,15,20,30,60,120)) ct_stop("分箱可选 1、5、10、15、20、30、60、120 分钟。")
+    ct_stop("The selected range extends beyond the last complete day.")
+  if(!bin_min %in% c(1,5,10,15,20,30,60,120)) ct_stop("Choose a bin width of 1, 5, 10, 15, 20, 30, 60 or 120 minutes.")
   if(length(groups)!=length(z) || anyNA(groups) || anyDuplicated(groups) ||
-     any(!nzchar(trimws(groups))) || length(exclude)!=length(z)) ct_stop("每个 TXT 需对应唯一组名和一份通道名单。")
+     any(!nzchar(trimws(groups))) || length(exclude)!=length(z)) ct_stop("Give each TXT file a unique group name and its own channel exclusion list.")
   light <- (ct_clock(off)-ct_clock(on))%%1440L
-  if(ld_days>0 && !light) ct_stop("开灯和关灯时间不能相同。")
+  if(ld_days>0 && !light) ct_stop("Lights-on and lights-off times must differ.")
   days <- start_day:end_day
   tags <- ifelse(days<=ld_days,paste0("LD ",days),paste0("DD ",days-ld_days))
   rows <- span$start-1L+(start_day-1L)*1440L+seq_len(length(days)*1440L)
@@ -261,16 +261,16 @@ ct_compute <- function(z, groups, exclude, bin_min=30, ld_days=NULL, on="08:00",
   for(j in seq_along(z)) {
     drop <- if(exclude[j]=="0") integer() else ct_delete(exclude[j])
     keep <- setdiff(1:32,drop)
-    if(anyNA(drop) || !length(keep)) ct_stop(groups[j]," 的删除名单不合法。")
+    if(anyNA(drop) || !length(keep)) ct_stop(groups[j]," has an invalid list of channels to exclude.")
     x <- z[[j]]$x[rows,keep,drop=FALSE]
     info$n[j] <- length(keep)
     info$kept[j] <- paste(keep,collapse=",")
     info$zero_channels[j] <- paste(keep[ct_quiet(x)],collapse=",")
-    if(nzchar(info$zero_channels[j])) warning(sprintf("%s 的通道 %s 在有效记录中全为零，请复核。",groups[j],info$zero_channels[j]))
+    if(nzchar(info$zero_channels[j])) warning(sprintf("%s — Check channels %s. All valid readings were zero.",groups[j],info$zero_channels[j]))
     a <- ct_sum(x,bin_min)
     s <- ct_sum(ct_rest(x),bin_min)
     if(!any(complete.cases(a)) || !any(complete.cases(s)))
-      ct_stop(z[[j]]$file," 所选范围没有足够的完整时段，请核对记录或重选天数。")
+      ct_stop(z[[j]]$file," has too few complete bins in the selected period. Check the recording or select different days.")
     dat[[j]] <- data.frame(group=groups[j],n=length(keep),hour=(m+bin_min/2)/60,
                            activity=rowMeans(a),activity_sem=ct_sem(a),
                            sleep=rowMeans(s),sleep_sem=ct_sem(s))
@@ -287,7 +287,7 @@ ct_compute <- function(z, groups, exclude, bin_min=30, ld_days=NULL, on="08:00",
     for(j in seq_along(dat)) d[[j+1]] <- dat[[j]][[name]]
     for(j in seq_along(dat)) d[[length(dat)+j+1]] <- dat[[j]][[paste0(name,"_sem")]]
     names(d) <- c("Start",groups,paste0(groups," SEM"))
-    if(anyDuplicated(c(names(d),"Day","Phase","End"))) ct_stop("组名重复或与表头冲突。")
+    if(anyDuplicated(c(names(d),"Day","Phase","End"))) ct_stop("Group names must be unique and must not match column headings.")
     d$Day <- tags[m%/%1440L+1L]
     d$Phase <- ifelse(days[m%/%1440L+1L]>ld_days,"DD",
                       ifelse(m%%1440>=light,"D",ifelse(m%%1440+bin_min<=light,"L","L/D")))
@@ -346,28 +346,28 @@ curve_number <- function(ask,config,key,label,default,lo,hi,whole=FALSE){
     v <- suppressWarnings(as.numeric(v))
     if(length(v)==1L && is.finite(v) && v>=lo && v<=hi && (!whole || v==floor(v)))
       return(if(whole)as.integer(v) else v)
-    msg <- sprintf("%s  请输入 %g 到 %g 之间的%s。",label,lo,hi,if(whole)"整数" else "数值")
+    msg <- sprintf("%1$s — Enter %4$s between %2$g and %3$g.",label,lo,hi,if(whole)"an integer" else "a number")
     if(!is.null(config))stop(msg,call.=FALSE)
     cat(msg,"\n")
   }
 }
 curve_options <- function(ask,config=NULL,ct=FALSE,dd=FALSE,replot=FALSE){
   getnum <- function(...)curve_number(ask,config,...)
-  layout <- getnum("layout","输出  1 合图  2 每项单独一张  3 两种都保存",1,1,3,TRUE)
-  preset <- getnum("preset","版式  1 标准  2 放大  3 自定义字号、线宽和 SEM 色带",1,1,3,TRUE)
+  layout <- getnum("layout","Output   1  Combined figure    2  Separate figures    3  Both",1,1,3,TRUE)
+  preset <- getnum("preset","Style   1  Standard    2  Large    3  Custom fonts, line widths and SEM shading",1,1,3,TRUE)
   look <- curve_default(ct,preset==2L)
   adjust <- function(k,label,lo=6,hi=20){
     if(preset==3L || !is.null(config[[k]]))look[[k]] <<- getnum(k,label,look[[k]],lo,hi)
   }
-  adjust("x_pt","横轴刻度（6–20 pt）")
-  adjust("y_pt","纵轴刻度（6–20 pt）")
-  adjust("title_pt","横纵轴名称及单位（6–20 pt）")
-  adjust("legend_pt","组名和样本量（6–20 pt）")
-  if(ct)adjust("day_pt","上方 LD / DD 天数（6–20 pt）")
-  adjust("line_pct","曲线粗细（50–250%，100 为原版）",50,250)
-  adjust("band_pct","SEM 色带深浅（0–300%，0 隐藏，100 为原版）",0,300)
+  adjust("x_pt","X-axis tick labels (6–20 pt)")
+  adjust("y_pt","Y-axis tick labels (6–20 pt)")
+  adjust("title_pt","Axis titles and units (6–20 pt)")
+  adjust("legend_pt","Group names and sample sizes (6–20 pt)")
+  if(ct)adjust("day_pt","LD/DD day labels above the plot (6–20 pt)")
+  adjust("line_pct","Line width (50–250%, default 100)",50,250)
+  adjust("band_pct","SEM shading (0–300%, 0 to hide, default 100)",0,300)
   if(replot){
-    label <- paste0("背景  1 全部  2 浅黄灰  3 黑白条",if(dd)"  4 DD 分色  5 DD 灰黑条" else "")
+    label <- paste0("Background   1  All styles    2  Pale yellow and grey    3  Black and white bar",if(dd)"  4  DD shading    5  Grey and black DD bar" else "")
     look$background <- getnum("background",label,1,1,if(dd)5 else 3,TRUE)
   }
   list(layout=layout,look=look)
@@ -379,10 +379,10 @@ curve_folder <- function(file,prefix){
     if(dir.create(dest,showWarnings=FALSE))return(dest)
     if(!file.exists(dest))break
   }
-  stop("无法在原结果目录内创建新文件夹，请检查写入权限。",call.=FALSE)
+  stop("Could not create a subfolder in the results folder. Check your write permissions.",call.=FALSE)
 }
 curve_done <- function(dest){
-  cat("\n重画完成。原图和原表已保留。\n新结果文件夹  ",dest,"\n",sep="")
+  cat("\nPlots redrawn. The original figures and tables are unchanged.\nNew results folder  ",dest,"\n",sep="")
   if(.Platform$OS.type=="windows" && interactive())try(shell.exec(normalizePath(dest)),silent=TRUE)
 }
 
@@ -408,7 +408,7 @@ continuous_plot <- function(fit, style=c("reference","paper","DD","DD_bar"), col
   end <- nd*24
   n <- length(fit$info$group)
   if(is.null(colours)) colours <- if(n<=length(ct_colours)) ct_colours[1:n] else grDevices::hcl.colors(n,"Dark 3")
-  if(length(colours)<n) ct_stop("请为每个组指定一种颜色。")
+  if(length(colours)<n) ct_stop("Specify one colour per group.")
   pal <- setNames(colours[1:n],fit$info$group)
   labels <- sprintf("%s  (n = %d)",fit$info$group,fit$info$n)
   light <- data.frame(x=(seq_len(fit$ld)-1)*24)
@@ -515,12 +515,12 @@ continuous_plot <- function(fit, style=c("reference","paper","DD","DD_bar"), col
 }
 
 ct_figures <- function(fit,out,preview=interactive(),colours=NULL,layout=1L,look=curve_default(TRUE)) {
-  if (length(layout)!=1L || !layout %in% 1:3) stop("输出方式请选择 1、2 或 3。", call.=FALSE)
+  if (length(layout)!=1L || !layout %in% 1:3) stop("Choose 1, 2 or 3 for the output format.", call.=FALSE)
   types <- c(if(layout!=2L)"combined", if(layout!=1L)c("activity","sleep"))
   styles <- c("paper","reference",if(ct_has_dd(fit)) c("DD_bar","DD"))
   if(look$background!=1L){
     choice <- c("all","reference","paper","DD","DD_bar")[look$background]
-    if(!choice %in% styles)ct_stop("当前时段不支持所选 DD 背景。")
+    if(!choice %in% styles)ct_stop("This DD background is unavailable for the selected period.")
     styles <- choice
   }
   for(v in styles)for(type in types) {
@@ -532,7 +532,7 @@ ct_figures <- function(fit,out,preview=interactive(),colours=NULL,layout=1L,look
     ggplot2::ggsave(paste0(file,".png"),fig,width=w,height=h,units="in",dpi=400,bg="white")
     ggplot2::ggsave(paste0(file,".pdf"),fig,width=w,height=h,units="in",
                     device=if(capabilities("cairo")) grDevices::cairo_pdf else "pdf",bg="white")
-    if(preview && v==tail(styles,1L))tryCatch(print(fig),error=function(e) message("请打开文件夹中的 PNG 查看大图。"))
+    if(preview && v==tail(styles,1L))tryCatch(print(fig),error=function(e) message("Open the saved PNG to view the full figure."))
   }
   invisible(fig)
 }
@@ -567,8 +567,8 @@ ct_previews <- function(wb,fit,out,layout=NULL,look=curve_default(TRUE)) {
       },error=function(err){message(conditionMessage(err)); FALSE})
     }
     if(!ok){
-      label <- if(split)c("活动","睡眠")[i] else "合图"
-      msg <- paste0(label,"预览图不可用，数值见活动和睡眠工作表。")
+      label <- if(split)c("Activity","Sleep")[i] else "Combined"
+      msg <- paste0(label," preview unavailable. See the activity and sleep worksheets for the values.")
       message(msg)
       openxlsx::writeData(wb,1,msg,startRow=row,startCol=2)
     }
@@ -625,34 +625,34 @@ ct_read_saved <- function(path) {
   csv_path <- function(key)file.path(out,paste0("Continuous_",key,".csv"))
   read_tab <- function(key) {
     f <- csv_path(key)
-    if(!file.exists(f))ct_stop("重画或补存所需的文件不全。请把同一次分析的 activity、sleep、info、settings 四份 CSV 放在一起。缺少 ",basename(f),"。")
+    if(!file.exists(f))ct_stop("Keep the activity, sleep, info and settings CSV files from the same run together to redraw plots or rebuild Excel. Missing file ",basename(f),".")
     z <- utils::read.csv(f,check.names=FALSE,colClasses="character",na.strings=character(),
                          fileEncoding="UTF-8-BOM",comment.char="",fill=FALSE)
-    if(!nrow(z) || anyDuplicated(names(z)))ct_stop(basename(f)," 表格为空或表头有重复。")
+    if(!nrow(z) || anyDuplicated(names(z)))ct_stop(basename(f)," is empty or has duplicate column headings.")
     z
   }
   info <- read_tab("info")
   settings <- read_tab("settings")
   if(!all(c("group","file","n","kept") %in% names(info)) ||
      !all(c("Item","Value") %in% names(settings)) || anyDuplicated(info$group))
-    ct_stop("通道表或参数表格式不符。请选择同一份连续曲线结果中的原始 CSV。")
+    ct_stop("Unexpected channel or settings table format. Use the original CSV files from the same continuous analysis.")
   info$n <- suppressWarnings(as.integer(info$n))
   b <- as.numeric(settings$Value[settings$Item=="Bin (min)"])
   if(!all(info$n %in% 1:32) || length(b)!=1L || !b %in% c(1,5,10,15,20,30,60,120))
-    ct_stop("通道数或分箱参数无效，请核对原始结果。")
+    ct_stop("Invalid channel count or bin width. Check the original results.")
   expected <- c("Start",info$group,paste0(info$group," SEM"),"Day","Phase","End")
   read_curve <- function(key) {
     z <- read_tab(key)
-    if(!identical(names(z),expected))ct_stop(basename(csv_path(key))," 的组名或顺序与通道表不一致。")
+    if(!identical(names(z),expected))ct_stop(basename(csv_path(key))," has different group names or a different group order from the channel table.")
     for(k in c("Start","End")){
       z[[k]] <- as.POSIXct(z[[k]],format="%Y-%m-%d %H:%M",tz="UTC")
-      if(anyNA(z[[k]]))ct_stop("日期格式有误，请使用程序原先生成的 CSV。")
+      if(anyNA(z[[k]]))ct_stop("Unrecognised date format. Use the original CSV files exported by the script.")
     }
     for(j in seq.int(2L,ncol(z)-3L)){
       x <- z[[j]]
       x[x %in% c("NA","NaN")] <- ""
       y <- suppressWarnings(as.numeric(x))
-      if(any(!is.finite(y) & nzchar(x)))ct_stop("无效数值。请核对 ",basename(csv_path(key))," 的 ",names(z)[j]," 列。")
+      if(any(!is.finite(y) & nzchar(x)))ct_stop("Invalid number in ",basename(csv_path(key))," — column ",names(z)[j],".")
       z[[j]] <- y
     }
     z
@@ -664,13 +664,13 @@ ct_read_saved <- function(path) {
   if(!identical(a[idx],s[idx]) || any(diff(as.numeric(a$Start))!=60*b) ||
      any(as.numeric(a$End)-as.numeric(a$Start)!=60*b) || nrow(a)*b!=length(tags)*1440 ||
      !identical(settings$Value[1:2],format(c(a$Start[1],tail(a$End,1)),"%Y-%m-%d %H:%M",tz="UTC")))
-    ct_stop("两张曲线表或参数表的时间范围不一致，请核对同一结果目录的 CSV。")
+    ct_stop("The activity, sleep and settings tables cover different time ranges. Check that the CSV files are from the same run.")
   fit <- list(activity=a,sleep=s,info=info,settings=settings,b=b,tags=tags)
   if(file.exists(csv_path("status"))){
     fit$issues <- read_tab("status")
     if("line" %in% names(fit$issues))fit$issues$line <- as.integer(fit$issues$line)
   } else if("Invalid monitor status" %in% settings$Item){
-    message("原运行存在异常记录，但未找到 Continuous_status.csv。主表缺测值继续留空。")
+    message("The previous run flagged invalid readings, but Continuous_status.csv is missing. Missing values will stay blank.")
   }
   fit
 }
@@ -684,58 +684,58 @@ ct_restore_plot <- function(fit){
   settings <- fit$settings
   setting <- function(k){
     v <- settings$Value[settings$Item==k]
-    if(length(v)!=1L || !nzchar(v))ct_stop("Continuous_settings.csv 缺少或重复参数 ",k,"。")
+    if(length(v)!=1L || !nzchar(v))ct_stop("Missing or duplicate setting in Continuous_settings.csv — ",k,".")
     v
   }
   on <- ct_clock(setting("Reference onset"))
   off <- ct_clock(setting("Lights off (LD)"))
   light <- (off-on)%%1440
   if(ct_clock(format(a$Start[1],"%H:%M",tz="UTC"))!=on)
-    ct_stop("曲线起点与参数表的参考开灯时间不一致，请核对原始导出表。")
+    ct_stop("The curve starts at a different time from the reference lights-on time. Check the exported settings.")
   whole_ld <- suppressWarnings(as.numeric(setting("LD days in full file")))
   dr <- suppressWarnings(as.numeric(strsplit(setting("Day range"),"-",fixed=TRUE)[[1]]))
   if(!is.finite(whole_ld) || whole_ld<0 || whole_ld!=floor(whole_ld) ||
      length(dr)!=2 || any(!is.finite(dr)) || any(dr<1 | dr!=floor(dr)) || diff(dr)+1!=length(tags))
-    ct_stop("请核对 Continuous_settings.csv 中的天数范围和 LD 天数。")
+    ct_stop("Check the day range and number of LD days in Continuous_settings.csv.")
   days <- dr[1]+seq_along(tags)-1
   expected <- ifelse(days<=whole_ld,paste0("LD ",days),paste0("DD ",days-whole_ld))
   if(!identical(tags,expected) || !identical(a$Day,rep(tags,each=1440/b)))
-    ct_stop("曲线的 LD / DD 日期与参数表不一致。请使用同一次分析的文件。")
+    ct_stop("The LD/DD dates do not match the settings. Use files from the same run.")
   fit$ld <- sum(days<=whole_ld)
   fit$light <- light/60
   mins <- (seq_len(nrow(a))-1L)*b
   local_min <- mins%%1440
   phase <- ifelse(mins>=1440*fit$ld,"DD",
                   ifelse(local_min>=light,"D",ifelse(local_min+b<=light,"L","L/D")))
-  if(!identical(a$Phase,phase))ct_stop("光暗时段与参数不符，请检查曲线和参数表是否来自同一次分析。")
+  if(!identical(a$Phase,phase))ct_stop("The light and dark phases do not match the settings. Check that the files are from the same run.")
   ng <- nrow(fit$info)
   fit$data <- do.call(rbind,lapply(seq_len(ng),function(j){
     n <- fit$info$n[j]
     g <- fit$info$group[j]
     keep <- suppressWarnings(as.integer(strsplit(fit$info$kept[j],",",fixed=TRUE)[[1]]))
     if(!nzchar(g) || length(keep)!=n || anyDuplicated(keep) || any(!keep %in% 1:32))
-      ct_stop("通道名单与样本量不符，请检查 Continuous_info.csv。")
+      ct_stop("The channel list does not match the sample size. Check Continuous_info.csv.")
     d <- data.frame(group=g,n=n,hour=(mins+b/2)/60,activity=a[[1+j]],activity_sem=a[[1+ng+j]],
                     sleep=s[[1+j]],sleep_sem=s[[1+ng+j]],stringsAsFactors=FALSE)
     if(any(d$activity<0 | d$sleep<0 | d$sleep>b+1e-7 | d$sleep_sem<0 | d$activity_sem<0,na.rm=TRUE))
-      ct_stop(g," 的数值超出范围，请检查活动和睡眠表。")
+      ct_stop(g," has values outside the expected range. Check the activity and sleep tables.")
     for(k in c("activity","sleep")){
       se <- d[[paste0(k,"_sem")]]
-      if(any(is.na(se)!=(is.na(d[[k]]) | n==1L)))ct_stop(g," 组均值和 SEM 的缺测位置不一致。")
+      if(any(is.na(se)!=(is.na(d[[k]]) | n==1L)))ct_stop(g," has inconsistent missing values for group means and SEMs.")
     }
     d
   }))
   fit
 }
 ct_saved <- function(path,ask,config=NULL){
-  act <- curve_number(ask,config,"action","旧结果  1 只重画  2 重画并另存带新图的 Excel  3 仅补存 Excel",1,1,3,TRUE)
+  act <- curve_number(ask,config,"action","Saved results   1  Redraw plots    2  Redraw and save a new Excel file with plots    3  Rebuild Excel only",1,1,3,TRUE)
   ct_packages(act!=1L)
   if(act==3L)return(invisible(ct_repair_excel(path)))
   fit <- ct_restore_plot(ct_read_saved(path))
-  cat("\n重画连续多日曲线。沿用原组均值、样本量和 SEM。\n",
-      fit$tags[1]," 至 ",tail(fit$tags,1),"，每点 ",fit$b," 分钟。\n",sep="")
+  cat("\nRedrawing continuous profiles using the saved group means, sample sizes and SEMs.\n",
+      fit$tags[1]," to ",tail(fit$tags,1),", with ",fit$b," min per point.\n",sep="")
   print(fit$info[c("group","n")],row.names=FALSE)
-  if(anyNA(fit$data$activity)||anyNA(fit$data$sleep))cat("缺测时段保留断线。\n")
+  if(anyNA(fit$data$activity)||anyNA(fit$data$sleep))cat("Gaps in the curves indicate missing data.\n")
   opt <- curve_options(ask,config,ct=TRUE,dd=ct_has_dd(fit),replot=TRUE)
   out <- curve_folder(normalizePath(path,winslash="/",mustWork=TRUE),"Continuous")
   ct_figures(fit,out,preview=interactive() && is.null(config),layout=opt$layout,look=opt$look)
@@ -755,14 +755,14 @@ ct_repair_excel <- function(path) {
     dest <- file.path(out,paste0("Continuous_recovered_",i,".xlsx"))
   }
   ct_excel(fit,out,dest=dest)
-  cat("\n已从现有 CSV 补存 Excel，未重新计算。\n",dest,"\n",sep="")
+  cat("\nRebuilt the Excel workbook from the saved CSV files without recalculating the results.\n",dest,"\n",sep="")
   if(.Platform$OS.type=="windows" && interactive())try(shell.exec(normalizePath(out)),silent=TRUE)
   invisible(dest)
 }
 
 ct_legacy <- function(fit,out) {
   sub <- file.path(out,"Legacy")
-  if(!dir.create(sub)) ct_stop("无法创建 Legacy 目录。")
+  if(!dir.create(sub)) ct_stop("Could not create the Legacy folder.")
   save_old <- function(d,name) write.table(d,file.path(sub,name),sep=",",na="",
                   quote=FALSE,col.names=FALSE,row.names=FALSE,fileEncoding="UTF-8")
   save_old(fit$old$activity,"AverageActive.csv")
@@ -779,9 +779,9 @@ ct_legacy <- function(fit,out) {
   if(!is.null(fit$legacy_issues)) {
     write.csv(fit$legacy_issues,file.path(sub,"Legacy_status.csv"),row.names=FALSE,
               na="",fileEncoding="UTF-8")
-    cat("Legacy 按 TXT 保留异常状态行的原始计数，详见 Legacy_status.csv。异常行的零无法确认是真实静止。\n")
+    cat("Legacy retains the original counts for rows with an invalid status. A zero in these rows does not confirm inactivity. See Legacy_status.csv.\n")
   }
-  if(isTRUE(fit$legacy_short)) cat("未找到额外末行，Legacy 只保存首分钟和完整分箱。\n")
+  if(isTRUE(fit$legacy_short)) cat("No extra row at the end of the recording. Legacy includes only the first minute and complete bins.\n")
   note <- c("Legacy  |  旧版对照表", "",
     "AverageSleep.csv 为平均睡眠分钟数，AverageActive.csv 为平均活动计数。",
     "两张表及 Activity_n.csv 和 surviverate.csv 均无表头。前两列为日期、时间。",
@@ -801,10 +801,10 @@ ct_legacy <- function(fit,out) {
   writeLines(enc2utf8(note),file.path(sub,"Legacy_readme.txt"),useBytes=TRUE)
 }
 ct_save <- function(fit,out,preview=interactive(),excel=TRUE,colours=NULL,layout=1L,look=curve_default(TRUE)) {
-  if (length(layout)!=1L || !layout %in% 1:3) stop("输出方式请选择 1、2 或 3。", call.=FALSE)
+  if (length(layout)!=1L || !layout %in% 1:3) stop("Choose 1, 2 or 3 for the output format.", call.=FALSE)
   if(dir.exists(out) && length(list.files(out,all.files=TRUE,no..=TRUE)))
-    ct_stop("结果目录已有文件，请指定一个新目录，以免覆盖。")
-  if(!dir.exists(out) && !dir.create(out,recursive=TRUE)) ct_stop("无法创建结果文件夹。")
+    ct_stop("The results folder already contains files. Choose a new folder to avoid overwriting them.")
+  if(!dir.exists(out) && !dir.create(out,recursive=TRUE)) ct_stop("Could not create the results folder.")
   for(k in c("activity","sleep","info","settings")) {
     d <- fit[[k]]
     for(j in c("Start","End")) if(j %in% names(d))
@@ -813,22 +813,22 @@ ct_save <- function(fit,out,preview=interactive(),excel=TRUE,colours=NULL,layout
   }
   if(!is.null(fit$issues)) {
     write.csv(fit$issues,file.path(out,"Continuous_status.csv"),row.names=FALSE,na="",fileEncoding="UTF-8")
-    cat("所选范围的异常明细见 Continuous_status.csv。缺测时段保留时间，数值留空。\n")
+    cat("See Continuous_status.csv for invalid readings in the selected period. Missing values are blank and timestamps are preserved.\n")
     for(g in fit$info$group) {
       x <- fit$data[fit$data$group==g,]
-      cat(g,"  活动留空 ",sum(is.na(x$activity))," 个点，睡眠留空 ",sum(is.na(x$sleep))," 个点。\n",sep="")
+      cat(g,"  Missing activity points ",sum(is.na(x$activity)),", missing sleep points ",sum(is.na(x$sleep)),".\n",sep="")
     }
   }
   ct_legacy(fit,out)
   ct_figures(fit,out,preview,colours,layout,look)
   if(excel) ct_excel(fit,out,layout=layout,look=look)
-  cat("\n已完成，结果目录为 ",normalizePath(out,winslash="/"),"\n",
-      nrow(fit$activity)," 个时间点，每点 ",fit$b," 分钟。每个分组的活动和睡眠使用相同通道。\n",
-      "浅黄灰版 Continuous_reference，黑白条版 Continuous_paper，均有 PNG 和 PDF。\n",
-      if(ct_has_dd(fit)) "DD 分色图 Continuous_DD，灰黑条图 Continuous_DD_bar。按原 LD 每 24 小时投影，实际全程恒暗。\n" else "",
-      if(layout!=1L)"单图文件以 _activity（活动）或 _sleep（睡眠）结尾。\n" else "",
-      if(excel) "Excel 工作簿为 Continuous.xlsx。另存了 CSV 数据表。\n" else "已另存 CSV 表。\n",
-      "Legacy 已保存 AverageSleep.csv、AverageActive.csv 以及旧版通道明细。分箱起点与主图不同。\n",sep="")
+  cat("\nDone. Results saved to ",normalizePath(out,winslash="/"),"\n",
+      "Data points  ",nrow(fit$activity),"    Minutes per point  ",fit$b,"\nActivity and sleep use the same channels within each group.\n",
+      "Continuous_reference uses yellow and grey shading. Continuous_paper uses a black and white bar. Both are available as PNG and PDF.\n",
+      if(ct_has_dd(fit)) "Continuous_DD uses shading and Continuous_DD_bar uses a grey and black bar. Both repeat the previous LD schedule as a 24-hour reference. DD was dark throughout.\n" else "",
+      if(layout!=1L)"Separate plots have filenames ending in _activity or _sleep.\n" else "",
+      if(excel) "Saved Continuous.xlsx and separate CSV files.\n" else "Saved the tables as CSV files.\n",
+      "Legacy contains AverageSleep.csv, AverageActive.csv and the original channel tables. The bins start at different times from those in the main plots.\n",sep="")
   invisible(fit)
 }
 ct_packages <- function(excel=TRUE) {
@@ -839,11 +839,11 @@ ct_packages <- function(excel=TRUE) {
   },logical(1))]
   need <- missing()
   if(length(need) && interactive()) {
-    cat("需要安装或更新 ",paste(need,collapse=", "),"\n",sep="")
-    if(toupper(trimws(readline("从 CRAN 安装？输入 Y 回车继续 > ")))=="Y")
+    cat("Packages to install or update ",paste(need,collapse=", "),"\n",sep="")
+    if(toupper(trimws(readline("Install from CRAN? Type Y and press Enter to continue > ")))=="Y")
       utils::install.packages(need,repos="https://cloud.r-project.org")
   }
-  if(length(missing())) ct_stop("请安装或更新 ",paste(missing(),collapse=", "),"，重启 R 后重新运行。")
+  if(length(missing())) ct_stop("Install or update ",paste(missing(),collapse=", "),", then restart R and try again.")
 }
 ct_folder <- function(path) {
   stem <- file.path(dirname(path),paste0("Continuous_",format(Sys.time(),"%Y%m%d_%H%M%S")))
@@ -884,24 +884,24 @@ qc_selection <- function(path) {
      any(q$confirmed!="yes") || anyDuplicated(q$file) || anyDuplicated(q$group) ||
      any(!nzchar(q$group)) || any(grepl("^[=+@-]|[[:cntrl:]]",q$group)) ||
      any(q$group %in% c("Day","Phase","Start","End","NA","NaN")) || any(!grepl("^Monitor[0-9]+.*[.]txt$",q$file,ignore.case=TRUE)) ||
-     any(grepl("[/\\\\]",q$file))) stop("请选择本工具已确认的 Channel_selection.csv。",call.=FALSE)
+     any(grepl("[/\\\\]",q$file))) stop("Select a Channel_selection.csv file saved after confirming your choices in actgraph_auto().",call.=FALSE)
   for(i in seq_len(nrow(q))) {
     s <- q$exclude[i]
-    if(!grepl("^[0-9]+(,[0-9]+)*$",s))stop("名单通道格式错误。",call.=FALSE)
+    if(!grepl("^[0-9]+(,[0-9]+)*$",s))stop("Check the format of the channel numbers in the saved list.",call.=FALSE)
     drop <- if(s=="0")integer() else as.integer(strsplit(s,",",fixed=TRUE)[[1]])
     if(any(!drop %in% 1:32)||anyDuplicated(drop)||length(drop)>=32L||q$n[i]!=as.character(32-length(drop)))
-      stop("名单中的删除通道与样本量不一致，请核对。",call.=FALSE)
+      stop("The exclusions do not match the sample size in the saved list. Check the channel numbers.",call.=FALSE)
   }
   here <- dirname(normalizePath(path,winslash="/"))
   for(root in unique(c(here,dirname(here)))) {
     paths <- file.path(root,q$file)
     if(all(file.exists(paths)) && identical(tolower(unname(tools::md5sum(paths))),tolower(q$md5))) {
-      cat("已核对原始 TXT。名单复核时段为 ",q$start[1]," 至 ",q$end_inclusive[1],"。切换分析天数后请复核。\n",sep="")
+      cat("Verified the original TXT files. Review period ",q$start[1]," to ",q$end_inclusive[1],". Check the channels again if you change the date range.\n",sep="")
       print(q[c("file","group","exclude","n")],row.names=FALSE)
       return(list(path=paths,q=q))
     }
   }
-  stop("原始文件不存在或内容已变化。请将名单保留在对应 TXT 同目录或其一级子文件夹，重新核对。",call.=FALSE)
+  stop("The original TXT files are missing or have changed. Keep the list in the same folder as the matching TXT files or one level below it.",call.=FALSE)
 }
 
 continuous_auto <- function(path=NULL,config=NULL) {
@@ -915,32 +915,32 @@ continuous_auto <- function(path=NULL,config=NULL) {
       cat(prompt)
       a <- readLines(con,n=1L,warn=FALSE)
       if(!length(a)){
-        if(startsWith(label,"旧结果"))return("3")
+        if(startsWith(label,"Saved results"))return("3")
         if(nzchar(as.character(def)))return(as.character(def))
-        ct_stop("输入已结束。")
+        ct_stop("End of input.")
       }
     }
     a <- trimws(a)
-    if(toupper(a)=="Q") ct_stop("已退出。")
+    if(toupper(a)=="Q") ct_stop("Stopped.")
     if(nzchar(a)) a else as.character(def)
   }
   number <- function(label,def,values) repeat {
     a <- ask(label,def)
     if(grepl("^[0-9]+$",a) && as.numeric(a) %in% values) return(as.integer(a))
-    cat("请输入有效整数，范围为 ",min(values)," 到 ",max(values),"。\n",sep="")
+    cat("Enter an integer from ",min(values)," to ",max(values),".\n",sep="")
   }
   clock <- function(label,def) repeat {
     a <- gsub("：",":",ask(label,def),fixed=TRUE)
     if(grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]$",a)) return(a)
-    cat("请用 24 小时制，例如 08:00。\n")
+    cat("Enter a time in 24-hour format, e.g. 08:00.\n")
   }
-  cat("\n连续多日活动与睡眠曲线（含 Legacy 旧表）  回车接受方括号内的值，Q 退出。\n")
-  cat("\n第 1 步  新分析选 Monitor TXT。重画或补存 Excel 选上次的 Continuous_activity.csv。\n",
-      "Continuous_sleep.csv、Continuous_info.csv、Continuous_settings.csv 需放在同一目录。\n",sep="")
-  cat("复用通道名单可直接选 Channel_selection.csv。\n")
+  cat("\nContinuous activity and sleep profiles with legacy tables\nPress Enter to accept the value in brackets or Q to quit.\n")
+  cat("\nStep 1   Choose a Monitor TXT file for a new analysis or Continuous_activity.csv to redraw plots or rebuild the Excel workbook.\n",
+      "Keep Continuous_sleep.csv, Continuous_info.csv and Continuous_settings.csv in the same folder as Continuous_activity.csv.\n",sep="")
+  cat("To reuse your channel selection, choose Channel_selection.csv.\n")
   if(is.null(path))path <- tryCatch(file.choose(),error=function(e)NULL)
   if(!length(path) || is.na(path) || !nzchar(path))return(invisible(NULL))
-  if(!file.exists(path)||dir.exists(path))ct_stop("请选择一份现有的 Monitor TXT 或连续曲线 CSV。")
+  if(!file.exists(path)||dir.exists(path))ct_stop("Select an existing Monitor TXT file or a CSV file from a continuous analysis.")
   chosen_qc <- NULL
   if(length(path)==1L&&tolower(basename(path))=="channel_selection.csv"){
     chosen_qc <- qc_selection(path)
@@ -949,14 +949,14 @@ continuous_auto <- function(path=NULL,config=NULL) {
   if(grepl("^Continuous_(activity|sleep|info|settings|status)[.]csv$",basename(path),ignore.case=TRUE))
     return(invisible(ct_saved(path,ask,config)))
   if(!grepl("[.]txt$",path,ignore.case=TRUE))
-    ct_stop("重画请选 Continuous_activity.csv，新分析请选 Monitor TXT。")
+    ct_stop("Choose Continuous_activity.csv to redraw plots or a Monitor TXT file for a new analysis.")
   ct_packages(TRUE)
   files <- if(is.null(chosen_qc))ct_batch(path) else chosen_qc$path
   print(basename(files))
   z <- lapply(files,ct_read)
   ct_check(z)
   t <- z[[1]]$t
-  cat("记录从 ",ct_fmt(t[1])," 到 ",ct_fmt(tail(t,1)),"，每分钟一行。\n",sep="")
+  cat("Recording period ",ct_fmt(t[1])," to ",ct_fmt(tail(t,1))," (one row per minute).\n",sep="")
   all_issues <- ct_issues(z)
   ct_show_issues(all_issues)
   # Suggest the previous LD exclusions only when the file matches the reference recording
@@ -964,58 +964,58 @@ continuous_auto <- function(path=NULL,config=NULL) {
   ids <- match(unname(tools::md5sum(files)),c("71952807485992762fc5f3dde96279bc",
            "9ef28c6d9b636b9bdb2d5bf08a12ec1e","49552b553303bc455464fa0b18b2ebd9",
            "86eb453f94bec4c67b99460b8e499d72"))
-  cat("\n第 2 步  确认灯控方案。适用连续 LD 后进入 DD，也可全 LD 或全 DD。\n")
+  cat("\nStep 2   Check the lighting schedule.\nChoose LD followed by DD, LD throughout or DD throughout.\n")
   first_on <- which(z[[1]]$light=="1" & z[[1]]$status=="1")[1]
-  if(!is.na(first_on) && first_on>1L) cat("首个文件第 10 列首次记录到亮光的时间为 ",
-       ct_fmt(t[first_on]),"。请按灯控计划填写开灯时间。\n",sep="")
+  if(!is.na(first_on) && first_on>1L) cat("First light reading in column 10 of the first file ",
+       ct_fmt(t[first_on]),". Enter the scheduled lights-on time.\n",sep="")
   default_on <- if(t[1]%%1440==0 && !is.na(first_on) && first_on>1L) "" else substr(ct_fmt(t[1]),12,16)
-  on <- clock("参考开灯时间，即每个 24 小时的起点，例如 08:00",default_on)
+  on <- clock("Reference lights-on time marking the start of each day (e.g. 08:00)",default_on)
   span <- ct_days(z,on)
-  cat("从 ",ct_fmt(t[span$start])," 起有 ",span$days," 个完整日。第 10 列只用于预填，请核对灯控记录。\n",sep="")
-  ld <- number("从文件的第 1 个完整日算起，前几天为 LD？全 DD 输入 0",
+  cat("First complete day starts at ",ct_fmt(t[span$start]),". Complete days available  ",span$days,".\nColumn 10 provides a suggested value. Check it against your lighting schedule.\n",sep="")
+  ld <- number("How many complete days at the start were LD? Enter 0 for DD throughout.",
                if(is.na(span$ld)) "" else span$ld,0:span$days)
   mins <- (ct_clock(on)+720)%%1440
   off <- sprintf("%02d:%02d",mins%/%60,mins%%60)
   if(ld>0) repeat {
-    off <- clock("LD 关灯时间",off)
+    off <- clock("Lights-off time during LD",off)
     if(ct_clock(off)!=ct_clock(on)) break
-    cat("关灯时间应与开灯不同。\n")
+    cat("Lights-off must differ from lights-on.\n")
   }
   if(ld==0) {
-    cat("全 DD 样本可用先前的 LD 灯控作为主观昼夜参考。请确认日界为原开灯时间。\n")
-    if(toupper(ask("已知先前灯控并绘制参考分色？Y 或 N","N"))=="Y") {
+    cat("For DD-only recordings, the previous LD schedule can serve as a reference for subjective day and night. Check that the day starts at the previous lights-on time.\n")
+    if(toupper(ask("Use the previous LD schedule to shade the plot? (Y/N)","N"))=="Y") {
       repeat {
-        off <- clock("先前 LD 的关灯时间",off)
+        off <- clock("Previous lights-off time",off)
         if(ct_clock(off)!=ct_clock(on)) break
-        cat("参考关灯时间应与开灯时间不同。\n")
+        cat("The reference lights-off and lights-on times must differ.\n")
       }
     } else off <- on  # No reference schedule. Use grey shading and a solid black bar.
   }
-  cat("\n第 3 步  按连续天数截取。直接回车保留全部完整日。\n")
-  cat("若要对照旧表，请选择与旧表相同的天数和通道。先截短会影响末尾的活动与睡眠判定。\n")
+  cat("\nStep 3   Select consecutive days. Press Enter at both prompts to use all complete days.\n")
+  cat("To compare with earlier results, use the same days and channels. Trimming the recording first can affect activity and sleep estimates near the end.\n")
   repeat {
-    from <- number("从第几天开始",1,seq_len(span$days))
-    count <- number("连续分析几天",span$days-from+1,seq_len(span$days-from+1))
+    from <- number("Start day (day number)",1,seq_len(span$days))
+    count <- number("Number of consecutive days to analyse",span$days-from+1,seq_len(span$days-from+1))
     to <- from+count-1L
-    b <- number("每个点的分钟数，可选 1、5、10、15、20、30、60、120",30,c(1,5,10,15,20,30,60,120))
+    b <- number("Minutes per point (1, 5, 10, 15, 20, 30, 60 or 120)",30,c(1,5,10,15,20,30,60,120))
     rows <- span$start-1L+(from-1L)*1440L+seq_len(count*1440L)
     problems <- ct_issues(z,rows,b)
     if(is.null(problems)) {
-      if(!is.null(all_issues)) cat("异常记录均在所选时间之外，可以正常分析。\n")
+      if(!is.null(all_issues)) cat("All invalid records fall outside the selected period. The analysis can proceed.\n")
       break
     }
-    cat("在所选时间内，")
+    cat("Within the selected period\n")
     ct_show_issues(problems)
-    cat("主图与 Continuous 表保留时间轴，缺测或无法判定的值留空。\n",
-        "Legacy 另按原始计数复现旧表，包含异常状态行，供核对。\n",sep="")
+    cat("The plots and Continuous tables preserve the time axis. Missing or indeterminate values appear as gaps.\n",
+        "For comparison, Legacy retains the original counts, including rows with an invalid status.\n",sep="")
     repeat {
-      decision <- toupper(ask("回车保留缺口继续，R 重选天数，Q 退出","Y"))
+      decision <- toupper(ask("Enter  Continue with gaps    R  Choose different days    Q  Quit","Y"))
       if(decision %in% c("Y","R")) break
     }
     if(decision=="Y") break
   }
-  cat("\n第 4 步  按组删除通道。例如 2,5,10-12，也可用中文逗号。输入 0 全部保留。\n")
-  if(is.null(chosen_qc)&&any(!is.na(ids))) cat("匹配到本次 LDDD 文件，方括号内预填了之前 3 天 LD 的名单，请复核全时段。\n")
+  if (!is.null(chosen_qc)) cat("\nStep 4   Using the group names and exclusions from Channel_selection.csv.\n") else cat("\nStep 4   Exclude channels by group. Enter numbers or ranges such as 2,5,10-12, or enter 0 to keep all channels.\n")
+  if(is.null(chosen_qc)&&any(!is.na(ids))) cat("These files match the LD/DD example. Check the suggested exclusions from the three-day LD analysis against the full recording.\n")
   groups <- exclude <- character(length(files))
   j <- 1L
   if(!is.null(chosen_qc)){
@@ -1030,35 +1030,35 @@ continuous_auto <- function(path=NULL,config=NULL) {
       x <- z[[j]]$x[rows,,drop=FALSE]
       quiet <- ct_quiet(x)
       tail0 <- ct_quiet(tail(x,720))
-      if(length(quiet)) cat("在有效记录中全为零的通道  ",paste(quiet,collapse=", "),"\n")
+      if(length(quiet)) cat("Channels with zero counts in every valid reading  ",paste(quiet,collapse=", "),"\n")
       tail0 <- setdiff(tail0,quiet)
-      if(length(tail0)) cat("最后 12 小时有效记录为零的通道，仅供复核  ",paste(tail0,collapse=", "),"\n")
+      if(length(tail0)) cat("Check these channels. All valid readings in the last 12 hours were zero.  ",paste(tail0,collapse=", "),"\n")
       g <- if(nzchar(groups[j])) groups[j] else if(is.na(id)) tools::file_path_sans_ext(basename(files[j])) else
             c("CS","IRMTK","KENKEN","OOGIMI")[id]
       repeat {
-        g <- ask("图例组名",g)
+        g <- ask("Group name for the legend",g)
         if(!g %in% c(groups[seq_len(j-1L)],"Day","Phase","Start","End")) break
-        cat("组名与其他组或表头重复，请更换。\n")
+        cat("This name matches another group or a column heading. Choose a different name.\n")
       }
       groups[j] <- g
       default <- if(nzchar(exclude[j])) exclude[j] else if(is.na(id)) "0" else ct_example_exclusions[id]
       repeat {
-        value <- ask(paste0(g," 要删除的通道"),default)
+        value <- ask(paste0(g," — channels to exclude"),default)
         drop <- if(value=="0") integer() else ct_delete(value)
         if(!anyNA(drop) && length(drop)<32) break
-        cat("请输入 1 到 32 的通道编号，至少保留一条。输入 0 全保留。\n")
+        cat("Enter channel numbers from 1 to 32. Keep at least one channel, or enter 0 to keep all.\n")
       }
       exclude[j] <- value
-      cat("保留 ",32-length(drop)," 个通道。\n",sep="")
+      cat("Channels retained ",32-length(drop),".\n",sep="")
       j <- j+1L
     }
-    cat("\n第 5 步  确认后绘图并保存 Excel\n",
-        ct_fmt(t[rows[1]])," 至 ",ct_fmt(t[tail(rows,1)]+1),"（不含终点）\n",
-        sum(from:to<=ld)," 天 LD，",sum(from:to>ld)," 天 DD。共 ",length(rows)/b," 个点。\n",sep="")
+    cat("\nStep 5   Confirm the selection to generate plots and save the Excel workbook\n",
+        ct_fmt(t[rows[1]])," to ",ct_fmt(t[tail(rows,1)]+1)," (end time excluded)\n",
+        "LD days  ",sum(from:to<=ld),"    DD days  ",sum(from:to>ld),"    Data points  ",length(rows)/b,"\n",sep="")
     if(to>ld && ct_clock(off)!=ct_clock(on)) cat(
-      "DD 参考白天 ",on," 至 ",off,"，每 24 小时重复。实际全程恒暗。\n",sep="")
+      "Reference daytime during DD ",on," to ",off,", repeated every 24 hours. The recording was made in constant darkness during DD.\n",sep="")
     print(data.frame(file=basename(files),group=groups,exclude=exclude),row.names=FALSE)
-    if(toupper(ask("回车生成，输入 N 重新确认各组通道","Y"))=="Y") break
+    if(toupper(ask("Press Enter to save or N to review the groups and channels again","Y"))=="Y") break
     j <- 1L
   }
   opt <- curve_options(ask,config,ct=TRUE)
@@ -1109,6 +1109,7 @@ ct_figures = "e6d74e9895b2683712ac5b85ed5a1c28", ct_previews = "f44b8f46c9ed850a
 continuous_plot = "7da28bbf8bf29f892a9d94c40bd99ccc", ct_repair_excel = "4ac78cb05c17cd8c53b252035d98c722"
 ))
   known <- c(known, c(continuous_auto = "cc45ba83dfc1d66d329c0551814e7474"))
+  known <- c(known, continuous_auto = "75aba0089672fc80591bc2d23651f772", continuous_auto = "c1307d327cd4adfa9e95037332885b98", continuous_auto = "3fa9b3e35e0af3d69639eb2fd398ff3a")
   install <- function(private, entry) {
     present <- function(k) exists(k, envir=target, inherits=FALSE)
     item <- function(where, k) get(k, envir=where, inherits=FALSE)
@@ -1124,8 +1125,8 @@ continuous_plot = "7da28bbf8bf29f892a9d94c40bd99ccc", ct_repair_excel = "4ac78cb
     }
     existing <- present(entry)
     if (existing && !same(entry)) {
-      message("已保留工作区中不同版本的 ", entry,
-              "，该模块未替换。可在新的 R 会话中加载本文件。")
+      message("Kept the existing version of ", entry,
+              ". To load this version, start a new R session and source the file again.")
       return(invisible(FALSE))
     }
     helpers <- setdiff(ls(envir=private, all.names=TRUE), entry)
@@ -1137,11 +1138,11 @@ continuous_plot = "7da28bbf8bf29f892a9d94c40bd99ccc", ct_repair_excel = "4ac78cb
     assign(entry, item(private, entry), envir=target)
     if (length(matched)) rm(list=matched, envir=target, inherits=FALSE)
     if (length(kept)) {
-      message("已保留工作区的同名对象  ", paste(kept, collapse=", "),
-              "。本向导使用自带版本。")
+      message("Kept these existing workspace objects  ", paste(kept, collapse=", "),
+              ". This script uses its own copies.")
     }
-    message("已加载  ", entry, "()", if(entry=="continuous_auto") " 1.8（选 Continuous_activity.csv 重画或补存 Excel）" else " 1.6（选 LD_bins.csv 重画）",
-            if (length(matched)) paste0("    已收起 ", length(matched), " 个旧辅助对象") else "")
+    message("Loaded  ", entry, "()", if(entry=="continuous_auto") " 1.8 — Select Continuous_activity.csv to redraw plots or rebuild Excel." else " 1.6 — Select LD_bins.csv to redraw plots.",
+            if (length(matched)) paste0("    Old helper objects removed ", length(matched), "") else "")
     invisible(TRUE)
   }
   install(ct, "continuous_auto")

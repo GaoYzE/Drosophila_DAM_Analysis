@@ -55,7 +55,7 @@ clean_ids <- function(s,n=32L) {
 }
 keep_ids <- function(s) {
   d <- clean_ids(s)
-  if(anyNA(d) || length(d)>=32)ct_stop("删除名单应为 1–32，至少保留一个通道。")
+  if(anyNA(d) || length(d)>=32)ct_stop("Use channel numbers 1–32 and keep at least one channel.")
   setdiff(1:32,d)
 }
 as_settings <- function(x) data.frame(item=names(x),value=unname(as.character(x)))
@@ -96,9 +96,9 @@ ct_read <- function(path) {
     lines <- readLines(path, warn = FALSE, encoding = "UTF-8")
     line_no <- which(nzchar(trimws(lines)))
     lines <- lines[line_no]
-    if (!length(lines)) fail("文件为空。")
+    if (!length(lines)) fail("This file is empty.")
     if (any(lengths(strsplit(lines, "\t", fixed = TRUE)) != 42L))
-      fail("需要 42 列制表符分隔的数据，前 10 列为记录信息，之后为 32 个通道。")
+      fail("Expected 42 tab-separated columns, with 10 fields of recording information followed by 32 channels.")
     d <- read.delim(text = lines, header = FALSE, quote = "", comment.char = "",
                     colClasses = "character", strip.white = TRUE, na.strings = c("", "NA"))
     # Column 4 gives the monitor status. Only code 1 indicates a successful read (DAMSystem3
@@ -107,20 +107,20 @@ ct_read <- function(path) {
     status[is.na(status)] <- "(missing)"
     valid <- status=="1"
     if (anyNA(d[, 2:3]) || any(!tolower(d[[8]][valid]) %in% "ct"))
-      fail("日期、时间缺失或有效记录不属于 Ct 活动计数格式。")
+      fail("A date or time is missing, or a valid record is not in Ct activity count format.")
     if (any(!grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]:00$", d[[3]])))
-      fail("需要分钟级时间，例如 08:00:00。")
+      fail("Use whole-minute timestamps such as 08:00:00.")
     dates <- parse_dates(d[[2]])
-    if (anyNA(dates)) fail("日期格式无法识别。示例为 23 Nov 26。")
+    if (anyNA(dates)) fail("Unrecognised date format. An example of a valid date is 23 Nov 26.")
     # Use integer minutes to avoid shifts due to local time zones or daylight saving time.
     mins <- as.numeric(dates) * 1440 + 60 * as.numeric(sub(":.*", "", d[[3]])) +
       as.numeric(sub("^[0-9]+:([0-9]+):00$", "\\1", d[[3]]))
     step <- diff(mins)
-    if (any(step <= 0)) fail("时间戳重复或倒序，请核对原始记录。")
+    if (any(step <= 0)) fail("Timestamps are duplicated or out of order. Check the original recording.")
     phase <- input_phase(path)
     if(phase=="full"){
       if(!length(step) || any(step!=1))
-        fail("需要连续的一分钟数据。已拆分的 12 小时文件请保留 lightMonitor 或 darkMonitor 前缀。")
+        fail("Expected continuous one-minute readings. For files split into 12-hour phases, keep the lightMonitor or darkMonitor filename prefix.")
     } else {
       # Each segment spans 720 consecutive minutes. Successive segments start 1,440 minutes
       # apart. Dark periods may cross midnight.
@@ -129,17 +129,17 @@ ct_read <- function(path) {
       wrong <- which(mins!=expected)
       if(length(wrong)){
         j <- wrong[1L]
-        fail(sprintf("第 %d 行时间不符，预期 %s，实际 %s。拆分文件只能在每满 720 分钟后跳过 12 小时。请检查缺行或改用完整 Monitor TXT。",
+        fail(sprintf("Row %d has an unexpected timestamp. Expected %s, found %s. In split files, a 12-hour gap is allowed only after each 720-minute block. Check for missing rows or use the original Monitor TXT file.",
                      line_no[j],ct_fmt(expected[j]),ct_fmt(mins[j])))
       }
       if(length(mins) %% 720L != 0L)
-        fail(sprintf("最后一个半天只有 %d 行。每段须有 720 个连续分钟，请核对文件。",length(mins) %% 720L))
+        fail(sprintf("The last 12-hour block has only %d rows. Check that each block contains 720 consecutive one-minute readings.",length(mins) %% 720L))
     }
     raw <- as.matrix(d[, 11:42])
     x <- matrix(suppressWarnings(as.numeric(raw)), ncol = 32L)
     invalid_count <- !is.finite(x) | x < 0 | x != floor(x)
     bad <- which(valid & invalid_count, arr.ind = TRUE)
-    if (nrow(bad)) fail(sprintf("第 %d 条记录、通道 %d 计数缺失或异常。请核对，不会自动补零。",
+    if (nrow(bad)) fail(sprintf("Record %d, channel %d has a missing or invalid count. Check the original value. It will not be replaced with zero.",
                                 bad[1, 1], bad[1, 2]))
     # Legacy exports retain the original counts regardless of monitor status. Leave invalid or
     # nonnumeric counts missing.
@@ -166,7 +166,7 @@ ct_delete <- function(x) {
 ct_stop <- function(...) stop(...,call.=FALSE)
 ct_clock <- function(s) {
   if(length(s)!=1L || !grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]$",s))
-    ct_stop("请输入 24 小时制时间，例如 08:00。")
+    ct_stop("Enter a time in 24-hour format, e.g. 08:00.")
   sum(as.numeric(strsplit(s,":")[[1]])*c(60,1))
 }
 ct_time <- function(m) as.POSIXct(m*60,origin="1970-01-01",tz="UTC")
@@ -193,28 +193,28 @@ ct_issues <- function(z,rows=NULL,b=NULL) {
 }
 ct_show_issues <- function(report) {
   if(is.null(report)) return(invisible(NULL))
-  cat("第 4 列有 ",nrow(report)," 条无效记录，涉及 ",length(unique(report$time))," 个不同的分钟。\n",sep="")
+  cat("Invalid records flagged in column 4  ",nrow(report),"    Minutes affected  ",length(unique(report$time)),".\n",sep="")
   for(i in seq_len(min(nrow(report),6))) {
     d <- report[i,]
-    cat("  ",d$file,"  第 ",d$line," 行  ",d$time,"  状态 ",d$status,
-        if(!is.null(d$bin_start)) paste0("  所在时段 ",d$bin_start," 至 ",d$bin_end),"\n",sep="")
+    cat("  ",d$file,"  line ",d$line,"  ",d$time,"  status ",d$status,
+        if(!is.null(d$bin_start)) paste0("  bin ",d$bin_start," to ",d$bin_end),"\n",sep="")
   }
-  if(nrow(report)>6) cat("仅显示前 6 条。\n")
-  if("50" %in% report$status) cat("状态 50 表示与供电接口失去连接，该分钟没有有效读数。\n")
+  if(nrow(report)>6) cat("Only the first six records are shown.\n")
+  if("50" %in% report$status) cat("Status 50 indicates a lost connection to the power supply interface. No valid reading is available for that minute.\n")
 }
 ct_quiet <- function(x) {
   which(colSums(!is.na(x))>0 & colSums(x,na.rm=TRUE)==0)
 }
 ct_check <- function(z) {
-  if(!length(z)) ct_stop("未找到 Monitor 文件。")
+  if(!length(z)) ct_stop("No Monitor files were found.")
   if(any(!vapply(z,function(d) identical(d$t,z[[1]]$t),logical(1))))
-    ct_stop("各组起止时间不完全一致，请先选取相同时间段。")
+    ct_stop("The groups have different start or end times. Select the same time range for all groups.")
 }
 ct_days <- function(z,on) {
   ct_check(z)
   t <- z[[1]]$t
   first <- which(t%%1440==ct_clock(on))[1]
-  if(is.na(first) || length(t)-first+1<1440) ct_stop("按此起点无法截取完整的 24 小时。")
+  if(is.na(first) || length(t)-first+1<1440) ct_stop("There are fewer than 24 hours of data from this start time.")
   days <- (length(t)-first+1L)%/%1440L
   i <- first-1L+seq_len(1440L*days)
   # Column 10 suggests the initial number of LD days. The experimental lighting schedule takes
@@ -267,13 +267,13 @@ ct_rest <- function(x) {
 calc12 <- function(x, blocks, half, method) {
   width <- if(half==0L) 1440L else 720L
   presplit <- identical(method,"presplit")
-  if(presplit && half==0L)ct_stop("拆分文件不能计算全天指标。")
+  if(presplit && half==0L)ct_stop("Full-day measures require the original, unsplit recording.")
   nday <- sum(lengths(blocks))/(if(presplit)720L else 1440L)
   stopifnot(nday>0,nday==floor(nday))
   parts <- list()
   for(ii in blocks){
     a <- x[ii,,drop=FALSE]
-    if(any(!is.finite(a)))ct_stop("所选记录含无法读取的计数，请改用共同完整日。")
+    if(any(!is.finite(a)))ct_stop("Some counts cannot be read. Choose complete days shared by all groups.")
     if(half==0L || presplit){
       # Pass previously separated records directly to the DAMrestcalcHd calculation. Do not split
       # them a second time.
@@ -318,7 +318,7 @@ plan_days <- function(z,on,ld,days,policy) {
   width <- if(presplit)720L else 1440L
   span <- if(presplit)list(start=1L,days=length(z[[1]]$t)%/%720L) else ct_days(z,on)
   if(length(ld)!=1 || !ld %in% 0:span$days || !length(days) || any(!days %in% seq_len(span$days)))
-    ct_stop("天数或 LD 长度超出完整记录。")
+    ct_stop("The day range or LD duration exceeds the number of complete days available.")
   days <- sort(unique(days))
   starts <- span$start+(days-1L)*width
   rows <- lapply(starts,function(s)s-1L+seq_len(width))
@@ -346,10 +346,10 @@ read_legacy <- function(f) {
   d <- csv_in(f)
   norm <- function(x)tolower(gsub("[^a-zA-Z0-9]","",gsub("activeity","activity",x,ignore.case=TRUE)))
   if(nrow(d)!=12L || ncol(d)!=33L || !identical(norm(d[[1]]),norm(metrics$legacy)))
-    ct_stop(basename(f)," 不是原版 DAMrestcalc 或 DAMrestcalcHd 的 12 行 × 32 通道结果。")
+    ct_stop(basename(f)," does not match the original DAMrestcalc or DAMrestcalcHd format of 12 rows and 32 channels.")
   raw <- as.matrix(d[,-1,drop=FALSE])
   x <- matrix(suppressWarnings(as.numeric(raw)),12L,32L)
-  if(any(is.na(x)&!is.na(raw)) || any(is.infinite(x)))ct_stop("旧表含非数字或无穷值。")
+  if(any(is.na(x)&!is.na(raw)) || any(is.infinite(x)))ct_stop("The legacy table contains non-numeric or infinite values.")
   x <- t(x)
   colnames(x) <- metrics$key
   x
@@ -366,7 +366,7 @@ import_batch <- function(path){
 # that file before group analysis.
 derive <- function(files,source,sets,groups,exclude) {
   if(length(groups)!=length(files)||length(exclude)!=length(files)||anyNA(groups)||
-     anyDuplicated(groups)||any(!nzchar(trimws(groups))))ct_stop("每个文件需一个不同的非空组名和一份删除名单。")
+     anyDuplicated(groups)||any(!nzchar(trimws(groups))))ct_stop("Give each file a distinct, non-empty group name and a list of channels to exclude.")
   keep <- lapply(exclude,keep_ids)
   info <- data.frame(group=groups,file=basename(files),n=lengths(keep),
              excluded=vapply(keep,function(k)paste(setdiff(1:32,k),collapse=","),character(1)),
@@ -408,17 +408,17 @@ make_tasks <- function(plan,part,method) {
 read_individual <- function(path){
   x <- csv_in(path)
   if(!identical(names(x),c("section","group","file","channel","days",metrics$key)) ||
-     !nrow(x) || anyNA(x[,1:4]) || anyDuplicated(x[,1:4]))ct_stop("请使用本工具导出的 Individuals.csv。")
+     !nrow(x) || anyNA(x[,1:4]) || anyDuplicated(x[,1:4]))ct_stop("Select the Individuals.csv file exported by dam_auto().")
   for(k in names(x)[4:ncol(x)]){
     v <- suppressWarnings(as.numeric(x[[k]]))
-    if(any(!is.finite(v)&!is.na(x[[k]])))ct_stop("个体表中存在非数字。")
+    if(any(!is.finite(v)&!is.na(x[[k]])))ct_stop("The individual data table contains non-numeric values.")
     x[[k]] <- v
   }
   if(!all(x$channel %in% 1:32)||anyDuplicated(x[c("section","group","channel")])||
-     !all(grepl("^[A-Za-z0-9_]+$",x$section)))ct_stop("个体表的通道或时段有误。")
+     !all(grepl("^[A-Za-z0-9_]+$",x$section)))ct_stop("Check the channels and time periods in the individual data table.")
   groups <- unique(x$group)
   if(any(vapply(unique(x$section),function(sec)!setequal(groups,x$group[x$section==sec]),logical(1))))
-    ct_stop("各时段组别不一致。")
+    ct_stop("The groups differ across time periods.")
   first <- x[x$section==x$section[1],]
   info <- bind(lapply(groups,function(g) {
     k<-first[first$group==g,]
@@ -575,7 +575,7 @@ metric_axis <- function(j,s) {
 palette_for <- function(k,colours=NULL) {
   basic <- c("#0072B2","#D55E00","#009376","#B94E8D","#6754A5","#B97E09","#283C4D","#419EA9")
   if(!is.null(colours)){
-    if(length(colours)<k)ct_stop("配色数量小于组数。")
+    if(length(colours)<k)ct_stop("The palette has fewer colours than there are groups.")
     grDevices::col2rgb(colours)
     return(unname(colours[seq_len(k)]))
   }
@@ -636,7 +636,7 @@ metric_ticks <- function(j,s,vals,style){
   if(!is.null(cap)){
     if(lo>=-1e-7 && hi<=cap+1e-7)
       return(if(cap==100)seq(0,100,20) else seq(0,cap,length.out=7L))
-    warning(s," / ",metrics$key[j]," 有值超出理论范围。保留原值并自动扩展纵轴，请检查原始表格。",call.=FALSE)
+    warning(s," / ",metrics$key[j]," — Some values exceed the expected range. The y-axis was extended to show the original values. Check the source table.",call.=FALSE)
   }
   # For measures without a fixed maximum, such as counts or bout duration, round up to the next
   # tick.
@@ -811,7 +811,7 @@ write_book <- function(tabs,path){
 }
 draw_files <- function(fit,out,opt,preview=interactive()){
   if(!length(opt$ids))return(invisible(NULL))
-  if(!dir.create(out,recursive=TRUE))ct_stop("无法创建图像目录。")
+  if(!dir.create(out,recursive=TRUE))ct_stop("Could not create the figure folder.")
   first <- TRUE
   for(s in unique(fit$individual$section)){
     which_ids <- opt$ids
@@ -829,24 +829,24 @@ draw_files <- function(fit,out,opt,preview=interactive()){
       g <- plot_page(fit,s,ids,opt)
       stem <- if(length(ids)==1L) paste0(s,"_",sprintf("%02d",ids),"_",metrics$key[ids]) else paste0(s,"_",sprintf("%02d",k))
       cat("  ",stem,"\n",sep="")
-      if(g$w>48 || g$h>48)ct_stop("组数或组名过多，请缩短组名或减少图中比较，统计表已保存。")
+      if(g$w>48 || g$h>48)ct_stop("The group labels do not fit. Shorten the names or show fewer comparisons. The statistical tables have been saved.")
       fp <- file.path(out,stem)
       for(ext in c("png","pdf")){
         dev <- if(ext=="png") grDevices::png else if(capabilities("cairo")) grDevices::cairo_pdf else grDevices::pdf
         tryCatch(ggplot2::ggsave(paste0(fp,".",ext),plot=g$plot,device=dev,width=g$w,height=g$h,
                          units="in",bg="white",dpi=400),
-                 error=function(e)ct_stop("导出 ",stem,".",ext," 失败。统计表已保存。",conditionMessage(e)))
+                 error=function(e)ct_stop("Could not export ",stem,".",ext,". The statistical tables have been saved. ",conditionMessage(e)))
       }
-      if(first && preview)tryCatch(print(g$plot),error=function(e)message("请直接查看 Figures 内的图片。"))
+      if(first && preview)tryCatch(print(g$plot),error=function(e)message("Open the saved plots in the Figures folder."))
       first <- FALSE
     }
   }
   invisible(NULL)
 }
 save_analysis <- function(fit,dir,opt,preview=interactive()){
-  if(file.exists(dir) || !dir.create(dir,recursive=TRUE))ct_stop("请使用新的结果目录，以免覆盖之前的结果。")
+  if(file.exists(dir) || !dir.create(dir,recursive=TRUE))ct_stop("Choose a new results folder to avoid overwriting previous results.")
   output <- normalizePath(dir,winslash="/")
-  cat("\n保存到 ",output,"\n",sep="")
+  cat("\nSaving to ",output,"\n",sep="")
   settings <- as_settings(c(
     version="DAM metrics 1.8",fit$meta,
     unit="One kept channel = one individual. Days are repeated measurements.",
@@ -890,9 +890,9 @@ save_analysis <- function(fit,dir,opt,preview=interactive()){
   }
   write_book(tabs,file.path(output,"DAM_metrics.xlsx"))
   nskip <- sum(nzchar(fit$test$note))
-  if(nskip)cat("有 ",nskip," 项只做描述统计。原因见 Overall 的 note 列。\n",sep="")
+  if(nskip)cat("Measures with descriptive statistics only ",nskip,". See the note column in Overall for details.\n",sep="")
   draw_files(fit,file.path(output,"Figures"),opt,preview)
-  cat("完成。查看 DAM_metrics.xlsx 和 Figures。切换图形可重新运行并选择 Data/Individuals.csv。\n")
+  cat("Done. See DAM_metrics.xlsx and Figures. To change the plot style, run dam_auto() again and select Data/Individuals.csv.\n")
   if(.Platform$OS.type=="windows" && interactive() && preview)try(shell.exec(normalizePath(output)),silent=TRUE)
   fit$folder <- output
   invisible(fit)
@@ -909,24 +909,24 @@ qc_selection <- function(path) {
      any(q$confirmed!="yes") || anyDuplicated(q$file) || anyDuplicated(q$group) ||
      any(!nzchar(q$group)) || any(grepl("^[=+@-]|[[:cntrl:]]",q$group)) ||
      any(q$group %in% c("Day","Phase","Start","End","NA","NaN")) || any(!grepl("^Monitor[0-9]+.*[.]txt$",q$file,ignore.case=TRUE)) ||
-     any(grepl("[/\\\\]",q$file))) stop("请选择本工具已确认的 Channel_selection.csv。",call.=FALSE)
+     any(grepl("[/\\\\]",q$file))) stop("Select a Channel_selection.csv file saved after confirming your choices in actgraph_auto().",call.=FALSE)
   for(i in seq_len(nrow(q))) {
     s <- q$exclude[i]
-    if(!grepl("^[0-9]+(,[0-9]+)*$",s))stop("名单通道格式错误。",call.=FALSE)
+    if(!grepl("^[0-9]+(,[0-9]+)*$",s))stop("Check the format of the channel numbers in the saved list.",call.=FALSE)
     drop <- if(s=="0")integer() else as.integer(strsplit(s,",",fixed=TRUE)[[1]])
     if(any(!drop %in% 1:32)||anyDuplicated(drop)||length(drop)>=32L||q$n[i]!=as.character(32-length(drop)))
-      stop("名单中的删除通道与样本量不一致，请核对。",call.=FALSE)
+      stop("The exclusions do not match the sample size in the saved list. Check the channel numbers.",call.=FALSE)
   }
   here <- dirname(normalizePath(path,winslash="/"))
   for(root in unique(c(here,dirname(here)))) {
     paths <- file.path(root,q$file)
     if(all(file.exists(paths)) && identical(tolower(unname(tools::md5sum(paths))),tolower(q$md5))) {
-      cat("已核对原始 TXT。名单复核时段为 ",q$start[1]," 至 ",q$end_inclusive[1],"。切换分析天数后请复核。\n",sep="")
+      cat("Verified the original TXT files. Review period ",q$start[1]," to ",q$end_inclusive[1],". Check the channels again if you change the date range.\n",sep="")
       print(q[c("file","group","exclude","n")],row.names=FALSE)
       return(list(path=paths,q=q))
     }
   }
-  stop("原始文件不存在或内容已变化。请将名单保留在对应 TXT 同目录或其一级子文件夹，重新核对。",call.=FALSE)
+  stop("The original TXT files are missing or have changed. Keep the list in the same folder as the matching TXT files or one level below it.",call.=FALSE)
 }
 
 function(path=NULL, config=NULL) {
@@ -938,14 +938,14 @@ function(path=NULL, config=NULL) {
     read <- function(prompt) {
       cat(prompt)
       x <- readLines(con,n=1,warn=FALSE)
-      if(!length(x))ct_stop("输入已结束。")
+      if(!length(x))ct_stop("End of input.")
       x
     }
   } else read <- base::readline
   ask <- function(title,def=""){
     if(scripted)return(as.character(def))
     txt <- trimws(read(paste0(title,if(nzchar(as.character(def)))paste0(" [",def,"]")," > ")))
-    if(toupper(txt)=="Q")ct_stop("已退出。")
+    if(toupper(txt)=="Q")ct_stop("Stopped.")
     if(nzchar(txt))txt else as.character(def)
   }
   invalid <- function(msg){
@@ -959,28 +959,28 @@ function(path=NULL, config=NULL) {
         if(is.numeric(choices))return(as.integer(x))
         return(x)
       }
-      invalid(paste("可选",paste(choices,collapse=", ")))
+      invalid(paste("Choose one of",paste(choices,collapse=", ")))
     }
   }
   num <- function(title,def,lo,hi){
     repeat{
       x<-ask(title,def)
       if(grepl("^[0-9]+$",x) && as.numeric(x)>=lo && as.numeric(x)<=hi)return(as.integer(x))
-      invalid(sprintf("请输入 %d 至 %d 的整数。",lo,hi))
+      invalid(sprintf("Enter an integer from %d to %d.",lo,hi))
     }
   }
   size_value <- function(label,def,lo,hi){
     repeat{
       x <- suppressWarnings(as.numeric(ask(label,def)))
       if(length(x)==1L && is.finite(x) && x>=lo && x<=hi)return(x)
-      invalid(sprintf("请输入 %g 到 %g 之间的数字，可用小数。",lo,hi))
+      invalid(sprintf("Enter a number between %g and %g. Decimals are allowed.",lo,hi))
     }
   }
-  cat("\nDAM 行为指标    |    全天、明期与暗期    |    12 项指标\n",
-      "回车采用方括号内的值，输入 Q 可退出。每个 Monitor 是一个独立组。\n",sep="")
-  cat("\n第 1 步  选择 Channel_selection.csv 或 Monitor、lightMonitor、darkMonitor 的 TXT，或旧版 resultMonitor CSV、Individuals.csv。\n")
+  cat("\nDAM behavioural analysis   ·   12 measures for the full day, light phase and dark phase\n",
+      "Press Enter to accept the value in brackets or Q to quit. Each monitor is treated as a separate group.\n",sep="")
+  cat("\nStep 1   Select Channel_selection.csv, a Monitor, lightMonitor or darkMonitor TXT file, a legacy resultMonitor CSV file or Individuals.csv.\n")
   if(is.null(path))path <- file.choose()
-  if(!length(path)||!all(file.exists(path)) || any(dir.exists(path)))ct_stop("请选择数据文件。")
+  if(!length(path)||!all(file.exists(path)) || any(dir.exists(path)))ct_stop("Select a data file.")
   path <- normalizePath(path,winslash="/",mustWork=TRUE)
   chosen_qc <- NULL
   if(length(path)==1L&&tolower(basename(path))=="channel_selection.csv"){
@@ -991,19 +991,19 @@ function(path=NULL, config=NULL) {
   from_csv <- tolower(tools::file_ext(path[1]))=="csv"
   files <- if(!is.null(chosen_qc))chosen_qc$path else if(length(path)>1L||again||scripted)path else if(from_csv)import_batch(path) else ct_batch(path)
   if(!from_csv && length(unique(input_phase(files)))!=1L)
-    ct_stop("不能把全天、明期和暗期 TXT 混作不同组，请一次只选同类文件。")
-  if(anyDuplicated(basename(files)))ct_stop("文件名重复，请核对分组。")
+    ct_stop("Use one type of TXT file per analysis. All groups must use full-day, light-phase or dark-phase files.")
+  if(anyDuplicated(basename(files)))ct_stop("Duplicate filenames found. Check the group assignments.")
   if(!again && !scripted && length(files)>1L){
-    cat("发现的文件按 Monitor 编号排序\n")
+    cat("Files in monitor number order\n")
     for(j in seq_along(files))cat(sprintf("  %d   %s\n",j,basename(files[j])))
     repeat{
-      text <- ask("要跳过的文件序号（不是通道号），0 全部分析","0")
+      text <- ask("File numbers to skip (use the list above, not channel numbers). Enter 0 to include all files.","0")
       a <- if(text=="0")integer() else clean_ids(text,length(files))
       if(!anyNA(a)&&length(a)<length(files)){
         files <- files[setdiff(seq_along(files),a)]
         break
       }
-      invalid("请输入文件序号，如 2,4。至少保留一个文件。")
+      invalid("Enter file numbers such as 2,4 and keep at least one file.")
     }
   }
   for(f in files)cat("  ",basename(f),"\n",sep="")
@@ -1011,10 +1011,10 @@ function(path=NULL, config=NULL) {
     requireNamespace(p,quietly=TRUE)&&utils::packageVersion(p)>=options_needed[[p]],logical(1))]
   needed <- needs()
   if(length(needed)){
-    cat("缺少或需更新的包  ",paste(needed,collapse=", "),"\n")
-    if(!scripted && choose("从 CRAN 安装这些包？Y 安装，N 退出","Y",c("Y","N"))=="Y")
+    cat("Packages to install or update  ",paste(needed,collapse=", "),"\n")
+    if(!scripted && choose("Install these packages from CRAN?  Y  Install    N  Quit","Y",c("Y","N"))=="Y")
       utils::install.packages(needed,repos="https://cloud.r-project.org")
-    if(length(needs()))ct_stop("请安装或升级列出的 R 包后重新加载脚本。")
+    if(length(needs()))ct_stop("Install or update the listed packages, then source the script again.")
   }
   if(again){
     fit <- read_individual(files[1])
@@ -1033,7 +1033,7 @@ function(path=NULL, config=NULL) {
       }
     }
     groups <- fit$channels$group
-    cat("沿用原来的个体、通道和时段，仅重算统计和出图。\n")
+    cat("Using the original flies, channels and time periods. Only the statistics and figures will be regenerated.\n")
     print(fit$channels[,1:3],row.names=FALSE)
   } else {
     if(!from_csv){
@@ -1043,46 +1043,46 @@ function(path=NULL, config=NULL) {
       pre <- z[[1]]$phase!="full"
       if(pre){
         h <- if(z[[1]]$phase=="light")1L else 2L
-        title <- if(h==1L)"明期" else "暗期"
+        title <- if(h==1L)"light phase" else "dark phase"
         on <- substr(ct_fmt(tt[1]),12,16)
         span <- list(start=1L,days=length(tt)%/%720L)
         ld <- span$days
-        cat("第 2 步  已识别拆分的",title,"文件。",span$days," 段，每段 720 分钟，",
-            on," 至 ",substr(ct_fmt(tt[720]),12,16),"。\n",
-            "只计算所选的",title,"，沿用 DAMrestcalcHd 拼接法。每段之间跳过的 12 小时不算缺测。\n",
-            "若要按全天连续判定睡眠、区分 LD / DD 或同时算明暗期，请选择原始 Monitor TXT。\n",sep="")
+        cat("Step 2   Detected a separate recording for the ",title,". Blocks detected  ",span$days," (720 minutes each), ",
+            on," to ",substr(ct_fmt(tt[720]),12,16),".\n",
+            "Only the selected phase will be analysed — ",title,". DAMrestcalcHd joins the blocks. The 12-hour gaps between them are expected.\n",
+            "Use the original Monitor TXT file to score sleep continuously, separate LD from DD or analyse both phases.\n",sep="")
         if(scripted && (cfg("half",1)!=1 || !cfg("part",h+3L) %in% c(1L,h+3L) || cfg("ld_days",ld)!=ld))
-          ct_stop("拆分 TXT 只支持单一 LD 明期或暗期的 DAMrestcalcHd 算法，请改用完整 Monitor 文件。")
+          ct_stop("Split files support only DAMrestcalcHd for one LD phase at a time. Use the full Monitor recording for other analyses.")
       } else {
-        cat("第 2 步  选择完整天。数据为 ",ct_fmt(tt[1])," 至 ",ct_fmt(tail(tt,1)),"。\n",sep="")
-        cat("要求 1 分钟一行。明暗期按 12 h : 12 h 划分，DD 沿用原开灯时间投影，实际恒暗。\n")
+        cat("Step 2   Select complete days. Recording period ",ct_fmt(tt[1])," to ",ct_fmt(tail(tt,1)),".\n",sep="")
+        cat("Use one row per minute. Light and dark phases are 12 hours each. In DD, the previous lights-on time serves as a reference only. The flies remained in darkness.\n")
         repeat{
-          on <- gsub("：",":",ask("开灯时刻或参考起点",cfg("on","08:00")),fixed=TRUE)
+          on <- gsub("：",":",ask("Lights-on time or reference start time",cfg("on","08:00")),fixed=TRUE)
           span <- tryCatch(ct_days(z,on),error=function(e){invalid(conditionMessage(e));NULL})
           if(!is.null(span))break
         }
         off <- (ct_clock(on)+720L)%%1440L
-        cat("起点 ",ct_fmt(tt[span$start]),"；关灯或参考分界 ",sprintf("%02d:%02d",off%/%60,off%%60),
-            "。可用 ",span$days," 个完整日，按实验方案确认 LD 天数。\n",sep="")
-        ld <- num("文件开头连续几天为 LD？全 DD 输入 0",cfg("ld_days",if(is.na(span$ld))"" else span$ld),0L,span$days)
+        cat("Start ",ct_fmt(tt[span$start]),", lights-off or reference time ",sprintf("%02d:%02d",off%/%60,off%%60),
+            ". Complete days available  ",span$days,". Check the number of LD days against your protocol.\n",sep="")
+        ld <- num("How many consecutive LD days are at the start of the recording? Enter 0 for DD throughout.",cfg("ld_days",if(is.na(span$ld))"" else span$ld),0L,span$days)
       }
       repeat{
-        start <- num(if(pre)"从第几段开始" else "从第几天开始",cfg("start",1),1,span$days)
-        count <- num(if(pre)"连续分析几段（每天一段）" else "连续分析几天",cfg("days",span$days-start+1L),1,span$days-start+1L)
+        start <- num(if(pre)"First block to analyse" else "Start day (day number)",cfg("start",1),1,span$days)
+        count <- num(if(pre)"Number of consecutive blocks to analyse (one per day)" else "Number of consecutive days to analyse",cfg("days",span$days-start+1L),1,span$days-start+1L)
         days <- seq.int(start,length.out=count)
         policy <- "complete"
         plan <- plan_days(z,on,ld,days,policy)
         if(!is.null(plan$issues)){
           ct_show_issues(plan$issues)
           bad <- plan$dates$day[plan$dates$abnormal]
-          cat("异常涉及第 ",paste(bad,collapse="、"),if(pre)" 段。\n" else " 天。\n",
-              if(pre)"C  各组共同剔除含异常记录的 12 小时段，缺口两侧分别判定\n" else "C  各组共同剔除异常日，缺口两侧分别判定\n",
-              "L  旧版复现，直接使用异常行的原计数。其零值不能证明睡眠\n",
-              "R  重选天数\n",sep="")
+          cat(if(pre)"Blocks with invalid readings  " else "Days with invalid readings  ",paste(bad,collapse=", "),"\n",
+              if(pre)"C  Exclude affected 12-hour blocks from every group. Score sleep separately on either side of each gap.\n" else "C  Exclude affected days from every group. Score sleep separately on either side of each gap.\n",
+              "L  Reproduce legacy results with the original counts, including flagged rows. Zeros in those rows do not establish sleep.\n",
+              "R  Choose a different period\n",sep="")
           allowed <- if(length(bad)==length(days))c("L","R") else c("C","L","R")
-          decision <- choose("异常处理",cfg("status",if("C" %in% allowed)"C" else "R"),allowed)
+          decision <- choose("How should invalid readings be handled?",cfg("status",if("C" %in% allowed)"C" else "R"),allowed)
           if(decision=="R"){
-            if(scripted)ct_stop("没有共同完整日，请重选天数，或明确用 status='L' 复现。")
+            if(scripted)ct_stop("No complete days are shared by all groups. Choose different days or set status='L' explicitly to reproduce the legacy analysis.")
             next
           }
           if(decision=="L"){
@@ -1090,13 +1090,13 @@ function(path=NULL, config=NULL) {
             plan <- plan_days(z,on,ld,days,policy)
           }
         }
-        if(!length(plan$plans))ct_stop("所选范围没有完整可用的记录。")
+        if(!length(plan$plans))ct_stop("There are no complete, usable records in this period.")
         print(plan$dates,row.names=FALSE)
         break
       }
       if(pre){
         sets <- make_tasks(plan,h,"presplit")
-        cat("按 ",length(plan$rows)%/%720L," 个",title,"进行统计，每个 12 小时。\n",sep="")
+        cat("Analysing the ",title," in 12-hour blocks. Blocks included  ",length(plan$rows)%/%720L,"\n",sep="")
         meta <- c(source="Pre-separated Monitor TXT",sample="1 minute, 32 channels, 720 minutes per half-day",
           onset=on,day_numbers=paste(plan$dates$day[plan$dates$included],collapse=","),
           phase=paste(z[[1]]$phase,"only, based on file prefix and 12 h timestamps"),
@@ -1104,13 +1104,13 @@ function(path=NULL, config=NULL) {
           half_rule="DAMrestcalcHd. Join consecutive selected half-days of the same phase. No second split.",
           sleep="5 min. Initial state rest. Zero lookahead at end. Restart across dropped days.")
       } else {
-        part <- choose("统计时段  1 全部  2 全天  3 明暗期  4 仅明期  5 仅暗期",cfg("part",1),1:5)
+        part <- choose("Time periods   1  All    2  Full day only    3  Light and dark separately    4  Light only    5  Dark only",cfg("part",1),1:5)
         phases <- list(0:2,0L,1:2,1L,2L)[[part]]
         method <- "legacy"
         if(any(phases>0)){
-          cat("1  沿用旧版。先拼接各天的同一明暗期，再判定睡眠。拼接处可能合并两段活动或睡眠。\n",
-              "2  在连续记录上判定睡眠，明暗交界剪开。此法的明暗睡眠总时长可加回全天。\n",sep="")
-          method <- c("legacy","split")[choose("半天算法",cfg("half",1),1:2)]
+          cat("1  Legacy method. Join the same phase across days before scoring sleep. Bouts can merge where the records meet.\n",
+              "2  Score sleep continuously, then split bouts at each light transition. Light- and dark-phase sleep times add up to the full-day total.\n",sep="")
+          method <- c("legacy","split")[choose("Method for 12-hour phases",cfg("half",1),1:2)]
         }
         sets <- make_tasks(plan,phases,method)
         meta <- c(source="Monitor TXT",sample="1 minute, 32 channels, first minute included, endpoint excluded",
@@ -1122,7 +1122,7 @@ function(path=NULL, config=NULL) {
           sleep="5 min. Initial state rest. Zero lookahead at end. Restart across dropped days and LD/DD boundary.")
       }
       if(any(vapply(z,function(d)anyNA(d$original[plan$rows,,drop=FALSE]),logical(1))))
-        ct_stop("原始计数含空白或无效值。请选择共同完整日。")
+        ct_stop("Some original counts are missing or invalid. Select complete days shared by all groups.")
       defaults <- tools::file_path_sans_ext(basename(files))
       if(pre)defaults <- sub("^(light|dark)","",defaults,ignore.case=TRUE)
       default_drop <- rep("0",length(files))
@@ -1134,14 +1134,14 @@ function(path=NULL, config=NULL) {
       if(is.null(chosen_qc)&&any(ok)){
         defaults[ok] <- c("CS-H","IR-MTK","KENKEN","OOGIMI")[idx[ok]]
         default_drop[ok] <- c("3,5,19,23,28,32","3-8,12,17,26-27","12,14-16,21,23-24,29","1-24,32")[idx[ok]]
-        cat("识别到先前 3 天 LD 示例，预填当时的通道名单，请复核。\n")
+        cat("These files match the three-day LD example. Review the suggested exclusions before proceeding.\n")
       }
     } else {
       z <- lapply(files,read_legacy)
       prefix <- tolower(basename(files[1]))
       def <- if(grepl("^resultlight",prefix))2L else if(grepl("^resultdark",prefix))3L else 1L
-      part <- choose("这些旧表属于  1 全天  2 明期  3 暗期  4 其他半天",cfg("old_phase",def),1:4)
-      day_n <- num("这些旧表原来分析几天？不确定填 0",cfg("days",0),0,9999)
+      part <- choose("Legacy tables   1  Full day    2  Light phase    3  Dark phase    4  Other 12-hour period",cfg("old_phase",def),1:4)
+      day_n <- num("How many days were used for these tables? Enter 0 if unknown.",cfg("days",0),0,9999)
       sets <- list(list(name=c("Legacy_24h","Legacy_Light","Legacy_Dark","Legacy_Half")[part],
                         n=if(day_n==0)NA_integer_ else day_n))
       meta <- c(source="Original 12-by-32 DAMrestcalc result CSV",
@@ -1156,93 +1156,93 @@ function(path=NULL, config=NULL) {
     }
     groups <- cfg("groups",defaults)
     exclude <- as.character(cfg("exclude",if(scripted&&is.null(chosen_qc))rep("0",length(files)) else default_drop))
-    if(length(groups)!=length(files)||length(exclude)!=length(files))ct_stop("请为每组提供组名和删除名单。")
+    if(length(groups)!=length(files)||length(exclude)!=length(files))ct_stop("Specify a name and a list of channels to exclude for each group.")
     repeat{
-      cat("\n第 3 步  每个文件单独删除通道。输入 0 全保留，例如 2,5,10-12。\n")
+      if (!is.null(chosen_qc)) cat("\nStep 3   Using the group names and exclusions from Channel_selection.csv.\n") else cat("\nStep 3   Select channels to exclude for each file. Enter 0 to keep all channels or use a list such as 2,5,10-12.\n")
       if(is.null(chosen_qc))for(j in seq_along(files)){
         cat("\n[",j,"/",length(files),"]  ",basename(files[j]),"\n",sep="")
         if(!from_csv){
           sample <- z[[j]]$x[plan$rows,,drop=FALSE]
           quiet <- ct_quiet(sample)
           ending <- setdiff(ct_quiet(tail(sample,720)),quiet)
-          if(length(quiet))cat("有效记录全程为零，建议复核  ",paste(quiet,collapse=","),"\n")
-          if(length(ending))cat("最后 12 小时有效记录为零，仅供复核  ",paste(ending,collapse=","),"\n")
+          if(length(quiet))cat("Check these channels. All valid readings were zero.  ",paste(quiet,collapse=","),"\n")
+          if(length(ending))cat("Check these channels. All valid readings in the last 12 hours were zero.  ",paste(ending,collapse=","),"\n")
         }
         repeat{
-          g <- ask("图例组名",groups[j])
+          g <- ask("Group name for the legend",groups[j])
           if(nzchar(g)&&!g %in% c(groups[seq_len(j-1L)],"NA","NaN")&&!grepl("^[0-9]+([,，、 -][0-9]+)+$",g))break
-          invalid("请输入不同的组名，通道删除名单在下一步填写。")
+          invalid("Enter a unique group name. You will specify the channels to exclude next.")
         }
         groups[j]<-g
         repeat{
-          s <- ask(paste0(g,"  删除哪些通道"),exclude[j])
+          s <- ask(paste0(g,"  — channels to exclude"),exclude[j])
           drop <- clean_ids(s)
           if(!anyNA(drop)&&length(drop)<32L)break
-          invalid("请输入 1–32 内的编号或范围，至少保留一个通道。")
+          invalid("Enter channel numbers or ranges from 1 to 32. Keep at least one channel.")
         }
         exclude[j] <- s
-        cat("保留 ",32-length(drop)," 个通道\n",sep="")
+        cat("Channels retained ",32-length(drop),"\n",sep="")
       }
       print(data.frame(file=basename(files),group=groups,excluded=exclude,n=lengths(lapply(exclude,keep_ids))),row.names=FALSE)
-      if(choose("确认分组？N 返回修改","Y",c("Y","N"))=="Y")break
+      if(choose("Confirm these groups? Enter N to edit.","Y",c("Y","N"))=="Y")break
       chosen_qc <- NULL
     }
     fit <- derive(files,z,sets,groups,exclude)
     fit$meta <- meta
     if(!from_csv){fit$dates<-plan$dates;fit$issues<-plan$issues}
   }
-  cat("\n第 4 步  按每只果蝇计算，天数不并入样本量。各时段均汇总 12 项。\n")
+  cat("\nStep 4   Summarise 12 measures per time period. Each fly counts once, regardless of the number of days recorded.\n")
   k <- length(groups)
   t_mode <- "auto"
   if(k==2L){
-    cat("两组独立样本双侧 t 检验，每个时段和指标单独判断。\n",
-        "1  自动。双侧 F 检验的 p < 0.05 用 Welch，p ≥ 0.05 用 Student\n",
-        "2  固定 Welch（不假设方差相等）\n",
-        "3  固定 Student（假设方差相等）\n",sep="")
+    cat("Two independent groups. Choose how to run the two-sided t-test for each measure and time period.\n",
+        "1  Automatic. Use Welch’s test if the two-sided F-test gives p < 0.05 and Student’s test if p ≥ 0.05.\n",
+        "2  Always use Welch’s t-test (equal variances not assumed)\n",
+        "3  Always use Student’s t-test (equal variances assumed)\n",sep="")
     modes <- c("auto","welch","student")
     default <- tolower(as.character(cfg("ttest","auto")))
     if(default %in% modes) default <- match(default,modes)
-    selected <- choose("选择检验方法",default,1:3)
+    selected <- choose("Test selection",default,1:3)
     t_mode <- modes[selected]
     if(scripted && is.numeric(config$ttest))
-      message("从 1.2 版起数字选项为 1 自动，2 Welch，3 Student。本次使用 ",t_mode,"。")
+      message("Since version 1.2, the options are 1 Automatic, 2 Welch and 3 Student. Selected mode ",t_mode,".")
   }
-  if(k>=3L)cat("自动使用单因素 ANOVA + Tukey HSD 全组两两比较。图使用校正后的 p 值。\n")
-  if(k==1L)cat("仅一组，输出描述统计。\n")
+  if(k>=3L)cat("Running one-way ANOVA followed by Tukey’s HSD for all pairs of groups. The plots use adjusted p-values.\n")
+  if(k==1L)cat("Only one group is available. Reporting descriptive statistics only.\n")
   fit <- summarise_all(fit,t_mode)
   if(k==2L){
-    cat("本次采用的检验（按时段和指标计数）\n")
+    cat("Number of tests by method, across all measures and time periods\n")
     print(table(fit$test$method))
-    cat("Comparisons 表中的 p 是最终双侧 t 检验的 p 值，图中显著性以此为准。\n")
-    if(t_mode=="auto")cat("F_p 用于选择方法，F 检验无法计算时保留描述统计，详见 note。\n")
+    cat("The p column in Comparisons contains the two-sided t-test p-values used for significance labels in the plots.\n")
+    if(t_mode=="auto")cat("F_p is used to select the test. If the F-test cannot be run, only descriptive statistics are reported. See the note column.\n")
   }
-  print(metrics[,c("id","name","key")],row.names=FALSE)
+  print(data.frame(id=metrics$id, name=c("Total activity","Time awake","Time awake (%)","Sleep time","Time asleep (%)","Waking activity index","Number of activity bouts","Mean activity bout duration","Mean counts per activity bout","Longest activity bout","Mean sleep bout duration","Longest sleep bout"), key=metrics$key),row.names=FALSE)
   repeat{
-    pick <- toupper(ask("绘图指标  A 全部  T 原统计的 7 项  0 只导出表格  也可输入 1,4,7-9",
+    pick <- toupper(ask("Measures to plot   A  All    T  Original seven    0  Tables only    or enter numbers such as 1,4,7-9",
                        paste(cfg("ids","A"),collapse=",")))
     ids <- if(pick=="A")1:12 else if(pick=="T")old7 else clean_ids(pick,12)
     if(!anyNA(ids))break
-    invalid("请输入 A、T、0 或 1–12 的编号。")
+    invalid("Enter A, T, 0 or measure numbers from 1 to 12.")
   }
   opt <- list(ids=ids,style=1L,sig=4L,numbers=FALSE,scope=1L,layout=1L,ttest=t_mode,colours=config$colours)
   if(length(ids)){
-    cat("\n第 5 步  选择绘图风格\n",
-      "1  柱状图 + 个体点    2  散点图    3  柱状图（以上三种均显示 Mean ± SEM）\n",
-      "4  箱线图 + 个体点    5  小提琴图 + 箱线图 + 个体点（中位数和四分位数）\n",sep="")
-    opt$style <- choose("图形编号",cfg("style",1),1:5)
+    cat("\nStep 5   Choose a plot style\n",
+      "1  Bars with individual points    2  Dot plot    3  Bars only   (all show mean ± SEM)\n",
+      "4  Box plot with individual points    5  Violin and box plots with individual points   (median and quartiles)\n",sep="")
+    opt$style <- choose("Plot style number",cfg("style",1),1:5)
     if(k>=2L){
-      cat("显著性沿用原代码，p < 0.001 为 ***，< 0.01 为 **，< 0.05 为 *，< 0.1 为点，其余为 ns。\n")
-      opt$sig <- choose("1 含 ns  2 隐藏 ns 保留点  3 只显示 p < 0.05  4 无标注",cfg("sig",2),1:4)
+      cat("Significance symbols   *** p < 0.001    ** p < 0.01    * p < 0.05    . p < 0.1    ns otherwise\n")
+      opt$sig <- choose("1  Show all, including ns    2  Hide ns but keep the dot    3  Show only p < 0.05    4  No labels",cfg("sig",2),1:4)
       if(opt$sig!=4L){
-        opt$numbers <- choose("标注  1 星号  2 具体 p 值",cfg("label",1),1:2)==2L
-        if(k>2L)opt$scope <- choose("图中比较  1 全部组合  2 仅与第一组比较",cfg("scope",if(k>5)2 else 1),1:2)
+        opt$numbers <- choose("Labels   1  Symbols    2  Exact p-values",cfg("label",1),1:2)==2L
+        if(k>2L)opt$scope <- choose("Comparisons to show   1  All pairs    2  Each group against the first group only",cfg("scope",if(k>5)2 else 1),1:2)
       }
     }
-    opt$layout <- choose("输出  1 合图  2 每项单独一张  3 两种都保存",cfg("layout",1),1:3)
-    cat("\n第 6 步  调整字号和柱宽（所有选中的图共用）\n",
-        "字号单位 pt。两组和三组会自动收窄柱子、误差线和散点分布。\n",
-        "纵轴上限自动标明。清醒和睡眠时长为 12 或 24 小时，占比为 100%，其他指标按数据定标。\n",sep="")
-    preset <- choose("版式  1 标准  2 放大  3 自定义字号和柱宽",cfg("preset",1),1:3)
+    opt$layout <- choose("Output   1  Combined figure    2  Separate figures    3  Both",cfg("layout",1),1:3)
+    cat("\nStep 6   Set font sizes and bar width for all selected plots\n",
+        "Font sizes are in points. For two or three groups, bars, error bar caps and the spread of individual points are automatically narrowed.\n",
+        "The top y-axis tick is labelled automatically. The scale runs to 12 or 24 h for time awake or asleep, to 100% for percentages, and adapts to the data for other measures.\n",sep="")
+    preset <- choose("Style   1  Standard    2  Large    3  Custom font sizes and bar width",cfg("preset",1),1:3)
     opt <- figure_options(opt)
     if(preset==2L){
       opt$x_pt <- 12; opt$y_pt <- 12; opt$title_pt <- 14
@@ -1251,16 +1251,16 @@ function(path=NULL, config=NULL) {
     adjust <- function(key,label,lo=6,hi=22){
       if(preset==3L || !is.null(config[[key]])) opt[[key]] <<- size_value(label,cfg(key,opt[[key]]),lo,hi)
     }
-    adjust("x_pt","横轴组名和样本量字号（6–22 pt）")
-    adjust("y_pt","纵轴刻度字号（6–22 pt）")
-    adjust("title_pt","纵轴指标名和单位字号（6–22 pt）")
+    adjust("x_pt","X-axis group names and sample sizes (6–22 pt)")
+    adjust("y_pt","Y-axis tick labels (6–22 pt)")
+    adjust("title_pt","Y-axis title and units (6–22 pt)")
     if(opt$sig!=4L){
-      if(opt$numbers)adjust("p_pt","p 值字号（6–22 pt）")
-      else adjust("star_pt","显著性星号、点及 ns 字号（6–30 pt）",6,30)
+      if(opt$numbers)adjust("p_pt","P-value labels (6–22 pt)")
+      else adjust("star_pt","Significance symbols, including dots and ns (6–30 pt)",6,30)
     }
-    adjust("width_pct","柱宽占自动宽度的百分比（60–130，100 为自动）",60,130)
-    cat(sprintf("组名 %g pt，刻度 %g pt，纵轴名称 %g pt，柱宽 %g%%。",opt$x_pt,opt$y_pt,opt$title_pt,opt$width_pct))
-    if(opt$sig!=4L)cat(sprintf("显著性标注 %g pt。",if(opt$numbers)opt$p_pt else opt$star_pt))
+    adjust("width_pct","Bar width as a percentage of the automatic width (60–130, default 100)",60,130)
+    cat(sprintf("Group labels %g pt, tick labels %g pt, y-axis title %g pt, bar width %g%%. ",opt$x_pt,opt$y_pt,opt$title_pt,opt$width_pct))
+    if(opt$sig!=4L)cat(sprintf("Significance labels %g pt.",if(opt$numbers)opt$p_pt else opt$star_pt))
     cat("\n")
   }
   parent <- if(again && basename(dirname(files[1]))=="Data") dirname(dirname(files[1])) else dirname(files[1])
@@ -1268,4 +1268,4 @@ function(path=NULL, config=NULL) {
   save_analysis(fit,folder,opt,preview=cfg("preview",interactive() && !scripted))
 }
 })
-message("已加载 dam_auto() 1.8（全部指标标明纵轴上限）。输入 dam_auto() 开始分析。")
+message("Loaded dam_auto() 1.8. All plots show the upper y-axis limit. Run dam_auto() to start.")
