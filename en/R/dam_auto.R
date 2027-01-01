@@ -1126,16 +1126,6 @@ function(path=NULL, config=NULL) {
       defaults <- tools::file_path_sans_ext(basename(files))
       if(pre)defaults <- sub("^(light|dark)","",defaults,ignore.case=TRUE)
       default_drop <- rep("0",length(files))
-      # Reuse the confirmed settings only for byte-for-byte matches to the three-day example
-      # files.
-      ref <- c("1999894d349aa44d7e521215a5699eea","891ea35c7ec4fd54a12377d7accda6e7","041328b1e990e17e52aba17a45883eb7","90b86e70fe127a0460313e4901996d73")
-      idx <- match(unname(tools::md5sum(files)),ref)
-      ok <- !is.na(idx)
-      if(is.null(chosen_qc)&&any(ok)){
-        defaults[ok] <- c("CS-H","IR-MTK","KENKEN","OOGIMI")[idx[ok]]
-        default_drop[ok] <- c("3,5,19,23,28,32","3-8,12,17,26-27","12,14-16,21,23-24,29","1-24,32")[idx[ok]]
-        cat("These files match the three-day LD example. Review the suggested exclusions before proceeding.\n")
-      }
     } else {
       z <- lapply(files,read_legacy)
       prefix <- tolower(basename(files[1]))

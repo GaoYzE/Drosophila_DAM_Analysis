@@ -16,8 +16,6 @@ local({
 
   # Activity and sleep over consecutive days
   ct <- local({
-ct_example_exclusions <- c("3,5,19,23,28,32","3-8,12,17,26-27",
-                           "12,14-16,21,23-24,29","1-24,32")
 ct_colours <- c("#0072B2","#D55E00","#009E73","#B95C95","#222222","#E69F00","#56B4E9")
 
 ct_read <- function(path) {
@@ -959,11 +957,6 @@ continuous_auto <- function(path=NULL,config=NULL) {
   cat("Recording period ",ct_fmt(t[1])," to ",ct_fmt(tail(t,1))," (one row per minute).\n",sep="")
   all_issues <- ct_issues(z)
   ct_show_issues(all_issues)
-  # Suggest the previous LD exclusions only when the file matches the reference recording
-  # exactly. Otherwise, keep all channels by default.
-  ids <- match(unname(tools::md5sum(files)),c("71952807485992762fc5f3dde96279bc",
-           "9ef28c6d9b636b9bdb2d5bf08a12ec1e","49552b553303bc455464fa0b18b2ebd9",
-           "86eb453f94bec4c67b99460b8e499d72"))
   cat("\nStep 2   Check the lighting schedule.\nChoose LD followed by DD, LD throughout or DD throughout.\n")
   first_on <- which(z[[1]]$light=="1" & z[[1]]$status=="1")[1]
   if(!is.na(first_on) && first_on>1L) cat("First light reading in column 10 of the first file ",
@@ -1015,7 +1008,6 @@ continuous_auto <- function(path=NULL,config=NULL) {
     if(decision=="Y") break
   }
   if (!is.null(chosen_qc)) cat("\nStep 4   Using the group names and exclusions from Channel_selection.csv.\n") else cat("\nStep 4   Exclude channels by group. Enter numbers or ranges such as 2,5,10-12, or enter 0 to keep all channels.\n")
-  if(is.null(chosen_qc)&&any(!is.na(ids))) cat("These files match the LD/DD example. Check the suggested exclusions from the three-day LD analysis against the full recording.\n")
   groups <- exclude <- character(length(files))
   j <- 1L
   if(!is.null(chosen_qc)){
@@ -1025,7 +1017,6 @@ continuous_auto <- function(path=NULL,config=NULL) {
   }
   repeat {
     while(j<=length(files)) {
-      id <- ids[j]
       cat("\n[",j,"/",length(files),"]  ",basename(files[j]),"\n",sep="")
       x <- z[[j]]$x[rows,,drop=FALSE]
       quiet <- ct_quiet(x)
@@ -1033,15 +1024,14 @@ continuous_auto <- function(path=NULL,config=NULL) {
       if(length(quiet)) cat("Channels with zero counts in every valid reading  ",paste(quiet,collapse=", "),"\n")
       tail0 <- setdiff(tail0,quiet)
       if(length(tail0)) cat("Check these channels. All valid readings in the last 12 hours were zero.  ",paste(tail0,collapse=", "),"\n")
-      g <- if(nzchar(groups[j])) groups[j] else if(is.na(id)) tools::file_path_sans_ext(basename(files[j])) else
-            c("CS","IRMTK","KENKEN","OOGIMI")[id]
+      g <- if(nzchar(groups[j])) groups[j] else tools::file_path_sans_ext(basename(files[j]))
       repeat {
         g <- ask("Group name for the legend",g)
         if(!g %in% c(groups[seq_len(j-1L)],"Day","Phase","Start","End")) break
         cat("This name matches another group or a column heading. Choose a different name.\n")
       }
       groups[j] <- g
-      default <- if(nzchar(exclude[j])) exclude[j] else if(is.na(id)) "0" else ct_example_exclusions[id]
+      default <- if(nzchar(exclude[j])) exclude[j] else "0"
       repeat {
         value <- ask(paste0(g," — channels to exclude"),default)
         drop <- if(value=="0") integer() else ct_delete(value)

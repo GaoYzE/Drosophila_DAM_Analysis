@@ -15,8 +15,6 @@ local({
 
   # 複数日にわたる活動量と睡眠時間の推移
   ct <- local({
-ct_example_exclusions <- c("3,5,19,23,28,32","3-8,12,17,26-27",
-                           "12,14-16,21,23-24,29","1-24,32")
 ct_colours <- c("#0072B2","#D55E00","#009E73","#B95C95","#222222","#E69F00","#56B4E9")
 
 ct_read <- function(path) {
@@ -949,11 +947,6 @@ continuous_auto <- function(path=NULL,config=NULL) {
   cat("記録期間 ",ct_fmt(t[1])," ～ ",ct_fmt(tail(t,1)),"（1分につき1行）\n",sep="")
   all_issues <- ct_issues(z)
   ct_show_issues(all_issues)
-  # ファイルの内容が一致した場合だけ、以前の LD 解析で除外したチャンネルを初期値として示す。
-  # その他のファイルでは全チャンネルを残す。
-  ids <- match(unname(tools::md5sum(files)),c("71952807485992762fc5f3dde96279bc",
-           "9ef28c6d9b636b9bdb2d5bf08a12ec1e","49552b553303bc455464fa0b18b2ebd9",
-           "86eb453f94bec4c67b99460b8e499d72"))
   cat("\nステップ 2　明暗スケジュールの確認\nLD から DD に移行する実験のほか、全期間が LD または DD の実験にも対応しています。\n")
   first_on <- which(z[[1]]$light=="1" & z[[1]]$status=="1")[1]
   if(!is.na(first_on) && first_on>1L) cat("先頭ファイルの第10列で、最初に点灯を確認できる時刻は ",
@@ -1005,7 +998,6 @@ continuous_auto <- function(path=NULL,config=NULL) {
     if(decision=="Y") break
   }
   if (!is.null(chosen_qc)) cat("\nステップ 4　Channel_selection.csv の群名と除外チャンネルを使います。\n") else cat("\nステップ 4　群ごとに除外するチャンネルを指定してください。例 2,5,10-12。全角の読点も使えます。すべて残す場合は 0 を入力します。\n")
-  if(is.null(chosen_qc)&&any(!is.na(ids))) cat("以前の LD・DD の記録と一致しました。[ ] 内は最初の LD 3日分を確認したときの除外リストです。記録全体を見て、今回も同じ選択でよいか確認してください。\n")
   groups <- exclude <- character(length(files))
   j <- 1L
   if(!is.null(chosen_qc)){
@@ -1015,7 +1007,6 @@ continuous_auto <- function(path=NULL,config=NULL) {
   }
   repeat {
     while(j<=length(files)) {
-      id <- ids[j]
       cat("\n[",j,"/",length(files),"]  ",basename(files[j]),"\n",sep="")
       x <- z[[j]]$x[rows,,drop=FALSE]
       quiet <- ct_quiet(x)
@@ -1023,15 +1014,14 @@ continuous_auto <- function(path=NULL,config=NULL) {
       if(length(quiet)) cat("有効な記録がすべて 0 のチャンネル  ",paste(quiet,collapse=", "),"\n")
       tail0 <- setdiff(tail0,quiet)
       if(length(tail0)) cat("最後の12時間の有効な記録がすべて 0 のチャンネル（要確認）  ",paste(tail0,collapse=", "),"\n")
-      g <- if(nzchar(groups[j])) groups[j] else if(is.na(id)) tools::file_path_sans_ext(basename(files[j])) else
-            c("CS","IRMTK","KENKEN","OOGIMI")[id]
+      g <- if(nzchar(groups[j])) groups[j] else tools::file_path_sans_ext(basename(files[j]))
       repeat {
         g <- ask("凡例に表示する群名",g)
         if(!g %in% c(groups[seq_len(j-1L)],"Day","Phase","Start","End")) break
         cat("他の群名または列名と重複しています。別の群名を入力してください。\n")
       }
       groups[j] <- g
-      default <- if(nzchar(exclude[j])) exclude[j] else if(is.na(id)) "0" else ct_example_exclusions[id]
+      default <- if(nzchar(exclude[j])) exclude[j] else "0"
       repeat {
         value <- ask(paste0(g,"で除外するチャンネル"),default)
         drop <- if(value=="0") integer() else ct_delete(value)

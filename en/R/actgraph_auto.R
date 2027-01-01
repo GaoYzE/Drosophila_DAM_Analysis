@@ -390,12 +390,7 @@ function(path=NULL,config=NULL) {
   }
   cat("Step 1   Check the files and group names\n")
   fingerprint <- unname(tools::md5sum(files))
-  # Suggest a group name only for an exact match to a reference file. Never infer exclusions from
-  # the earlier LD analysis.
-  id <- match(fingerprint,c("71952807485992762fc5f3dde96279bc","9ef28c6d9b636b9bdb2d5bf08a12ec1e",
-                            "49552b553303bc455464fa0b18b2ebd9","86eb453f94bec4c67b99460b8e499d72"))
   groups <- tools::file_path_sans_ext(basename(files))
-  groups[!is.na(id)] <- c("CS","IRMTK","KENKEN","OOGIMI")[id[!is.na(id)]]
   if(!is.null(old))groups <- old$group
   if(!is.null(config$groups)){
     if(length(config$groups)!=length(files))ct_stop("The number of group names must match the number of files.")

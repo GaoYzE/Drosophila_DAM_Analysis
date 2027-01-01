@@ -381,11 +381,7 @@ function(path=NULL,config=NULL) {
   }
   cat("第 1 步  核对文件与组名\n")
   fingerprint <- unname(tools::md5sum(files))
-  # 只有四份原始记录内容一致时才预填组名，绝不从旧 LD 名单推断新筛选结果。
-  id <- match(fingerprint,c("71952807485992762fc5f3dde96279bc","9ef28c6d9b636b9bdb2d5bf08a12ec1e",
-                            "49552b553303bc455464fa0b18b2ebd9","86eb453f94bec4c67b99460b8e499d72"))
   groups <- tools::file_path_sans_ext(basename(files))
-  groups[!is.na(id)] <- c("CS","IRMTK","KENKEN","OOGIMI")[id[!is.na(id)]]
   if(!is.null(old))groups <- old$group
   if(!is.null(config$groups)){
     if(length(config$groups)!=length(files))ct_stop("组名数量和文件数量不符。")

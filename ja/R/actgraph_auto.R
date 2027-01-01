@@ -388,11 +388,7 @@ function(path=NULL,config=NULL) {
   }
   cat("ステップ 1　ファイルと群名の確認\n")
   fingerprint <- unname(tools::md5sum(files))
-  # 参照ファイルと内容が一致した場合に限り、群名の初期値を設定する。以前の LD 解析の除外リストは流用しない。
-  id <- match(fingerprint,c("71952807485992762fc5f3dde96279bc","9ef28c6d9b636b9bdb2d5bf08a12ec1e",
-                            "49552b553303bc455464fa0b18b2ebd9","86eb453f94bec4c67b99460b8e499d72"))
   groups <- tools::file_path_sans_ext(basename(files))
-  groups[!is.na(id)] <- c("CS","IRMTK","KENKEN","OOGIMI")[id[!is.na(id)]]
   if(!is.null(old))groups <- old$group
   if(!is.null(config$groups)){
     if(length(config$groups)!=length(files))ct_stop("ファイルの数と群名の数が一致しません。")

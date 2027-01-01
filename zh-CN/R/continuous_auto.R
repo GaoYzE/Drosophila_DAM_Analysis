@@ -11,8 +11,6 @@ local({
 
   # 连续多日活动与睡眠
   ct <- local({
-ct_example_exclusions <- c("3,5,19,23,28,32","3-8,12,17,26-27",
-                           "12,14-16,21,23-24,29","1-24,32")
 ct_colours <- c("#0072B2","#D55E00","#009E73","#B95C95","#222222","#E69F00","#56B4E9")
 
 ct_read <- function(path) {
@@ -936,10 +934,6 @@ continuous_auto <- function(path=NULL,config=NULL) {
   cat("记录从 ",ct_fmt(t[1])," 到 ",ct_fmt(tail(t,1)),"，每分钟一行。\n",sep="")
   all_issues <- ct_issues(z)
   ct_show_issues(all_issues)
-  # 文件指纹匹配才提供同一批 LD 所用的删除名单。其他文件一律默认全保留。
-  ids <- match(unname(tools::md5sum(files)),c("71952807485992762fc5f3dde96279bc",
-           "9ef28c6d9b636b9bdb2d5bf08a12ec1e","49552b553303bc455464fa0b18b2ebd9",
-           "86eb453f94bec4c67b99460b8e499d72"))
   cat("\n第 2 步  确认灯控方案。适用连续 LD 后进入 DD，也可全 LD 或全 DD。\n")
   first_on <- which(z[[1]]$light=="1" & z[[1]]$status=="1")[1]
   if(!is.na(first_on) && first_on>1L) cat("首个文件第 10 列首次记录到亮光的时间为 ",
@@ -991,7 +985,6 @@ continuous_auto <- function(path=NULL,config=NULL) {
     if(decision=="Y") break
   }
   cat("\n第 4 步  按组删除通道。例如 2,5,10-12，也可用中文逗号。输入 0 全部保留。\n")
-  if(is.null(chosen_qc)&&any(!is.na(ids))) cat("匹配到本次 LDDD 文件，方括号内预填了之前 3 天 LD 的名单，请复核全时段。\n")
   groups <- exclude <- character(length(files))
   j <- 1L
   if(!is.null(chosen_qc)){
@@ -1001,7 +994,6 @@ continuous_auto <- function(path=NULL,config=NULL) {
   }
   repeat {
     while(j<=length(files)) {
-      id <- ids[j]
       cat("\n[",j,"/",length(files),"]  ",basename(files[j]),"\n",sep="")
       x <- z[[j]]$x[rows,,drop=FALSE]
       quiet <- ct_quiet(x)
@@ -1009,15 +1001,14 @@ continuous_auto <- function(path=NULL,config=NULL) {
       if(length(quiet)) cat("在有效记录中全为零的通道  ",paste(quiet,collapse=", "),"\n")
       tail0 <- setdiff(tail0,quiet)
       if(length(tail0)) cat("最后 12 小时有效记录为零的通道，仅供复核  ",paste(tail0,collapse=", "),"\n")
-      g <- if(nzchar(groups[j])) groups[j] else if(is.na(id)) tools::file_path_sans_ext(basename(files[j])) else
-            c("CS","IRMTK","KENKEN","OOGIMI")[id]
+      g <- if(nzchar(groups[j])) groups[j] else tools::file_path_sans_ext(basename(files[j]))
       repeat {
         g <- ask("图例组名",g)
         if(!g %in% c(groups[seq_len(j-1L)],"Day","Phase","Start","End")) break
         cat("组名与其他组或表头重复，请更换。\n")
       }
       groups[j] <- g
-      default <- if(nzchar(exclude[j])) exclude[j] else if(is.na(id)) "0" else ct_example_exclusions[id]
+      default <- if(nzchar(exclude[j])) exclude[j] else "0"
       repeat {
         value <- ask(paste0(g," 要删除的通道"),default)
         drop <- if(value=="0") integer() else ct_delete(value)

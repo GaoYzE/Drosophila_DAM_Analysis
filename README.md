@@ -1,5 +1,4 @@
-### DAM Auto
-### 中文
+# DAM Auto
 
 DAM Auto 是一套用于分析果蝇活动与睡眠的 R 脚本。导入果蝇活动监测系统（DAM）生成的 TXT 文件后，即可完成从数据筛选、统计分析到科研绘图的整个流程。
 
@@ -36,17 +35,31 @@ DAM Auto is a set of R scripts for analysing activity and sleep in fruit flies. 
 | `ld_auto()` | [多日 LD 平均曲线](zh-CN/R/ld_auto.R) | [LD 条件下の日内変動](ja/R/ld_auto.R) | [Mean LD profiles](en/R/ld_auto.R) |
 | `continuous_auto()` | [连续活动与睡眠曲线](zh-CN/R/continuous_auto.R) | [活動量と睡眠時間の連続記録](ja/R/continuous_auto.R) | [Continuous activity and sleep](en/R/continuous_auto.R) |
 | `dam_auto()` | [行为指标与统计](zh-CN/R/dam_auto.R) | [行動指標と統計解析](ja/R/dam_auto.R) | [Behavioural measures and statistics](en/R/dam_auto.R) |
+| `fourier_auto()` | [DD 截取、周期与强度](zh-CN/R/fourier_auto.R) | — | — |
+| `wplot_auto()` | [单通道与组平均双绘图](zh-CN/R/wplot_auto.R) | — | — |
+| `ld_peak_auto()` | [LD 早晚峰与活动上升时长](zh-CN/R/ld_peak_auto.R) | — | — |
+| `dd_phase_auto()` | [DD 相位追踪与人工复核](zh-CN/R/dd_phase_auto.R) | — | — |
+
+中文目录提供 8 个模块。日语和英语目录各有 4 个基础模块。详见[版本与使用顺序](MODULES.md)。
+
+中国語版には全 8 モジュールが含まれています。日本語版と英語版では、基本の 4 モジュールを利用できます。
+
+All eight modules are available in Chinese. The four core modules are also available in Japanese and English.
 
 ### 语言选择 / 言語の選択 / Choosing a language
 
-在 `zh-CN/R`、`ja/R` 或 `en/R` 中选择对应语言的脚本。切换语言时，建议在 RStudio 中选择 **Session → Restart R**，再加载脚本。部分导出文件中的文字可能仍以中文显示。
+在 `zh-CN/R`、`ja/R` 或 `en/R` 中选择对应语言的脚本。切换语言时，建议在 RStudio 中选择 **Session → Restart R**，再加载脚本。
 
-使いたい言語のフォルダー（`zh-CN/R`、`ja/R`、`en/R`）からスクリプトを読み込んでください。言語を切り替えるときは、RStudio の **Session → Restart R** で R を再起動してから読み込んでください。出力ファイルには一部中国語の表記が残ります。
+使いたい言語のフォルダー（`zh-CN/R`、`ja/R`、`en/R`）からスクリプトを読み込んでください。言語を切り替えるときは、RStudio の **Session → Restart R** で R を再起動してから読み込んでください。
 
-Load scripts from `zh-CN/R`, `ja/R` or `en/R` for Chinese, Japanese or English. To switch languages, choose **Session → Restart R** in RStudio before loading the scripts. Some text in exported files may appear in Chinese.
+Load scripts from `zh-CN/R`, `ja/R` or `en/R` for Chinese, Japanese or English. To switch languages, choose **Session → Restart R** in RStudio before loading the scripts.
 
 > DAM Auto 英文版和日文版的控制台提示、警告和错误信息均由 AI 从中文翻译而来。
 
 > DAM Auto の英語版と日本語版でコンソールに表示される案内や警告、エラーメッセージは、AI を使って中国語から翻訳しました。
 
 > DAM Auto’s console prompts, warnings and error messages were translated from Chinese into English and Japanese using AI.
+
+## 版本说明
+
+本仓库收录独立 R 脚本及使用文档。实验记录、分析结果和统一前端预览单独保存。本次备份未指定开源许可证。
