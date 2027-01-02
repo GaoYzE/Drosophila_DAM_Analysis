@@ -5,6 +5,8 @@
 # 免加载其他脚本。在 RStudio 点 Source 后，在 Console 输入 ld_auto() 开始。
 # 弹窗选择本批任一 Monitor TXT。导出 1 合图、2 每项单图、3 两种都保存。
 # 原始文件只读。仅公开 ld_auto()，其他函数保存在内部环境。
+# 核心算法（睡眠判定、行为段、12 项指标、分箱/跨日统计、Legacy 旧表计算）在核对
+# 原版 1.8 行为后重新实现；绘图、重画、交互提问与导出结构沿用原项目实现。
 
 local({
   target <- parent.env(environment())
@@ -174,52 +176,52 @@ ct_issues <- function(z,rows=NULL,b=NULL) {
     report
   }))
 }
-ct_rest <- function(x) {
-  # 分别检查缺失分钟有活动和无活动这两种边界。只有判定相同的实测分钟才保留。
-  # 两种情况只用于检查相邻静止是否满 5 分钟，不会将假设值写进结果。
-  if(anyNA(x)) {
-    gap <- is.na(x)
-    x[gap] <- 1
-    r <- ct_rest(x)
-    x[gap] <- 0
-    r[gap | r!=ct_rest(x)] <- NA
-    return(r)
+# Legacy 私有函数：睡眠掩码由共享零区间内核生成，保留 NA 双边界语义与返回属性。
+ct_rest <- function(x) ld_rest_interval(x)
+# 按固定宽度 b 对连续分钟分箱求和；保留列优先顺序、NA 传播与数值类型。
+ct_sum <- function(x, b) {
+  stopifnot(nrow(x) %% b == 0)
+  nb <- nrow(x) %/% b
+  if (nb == 0L) return(matrix(numeric(0), nrow = 0L))
+  if (b == 1L) {
+    out <- x + 0
+    dimnames(out) <- NULL
+    return(out)
   }
-  n <- nrow(x)
-  act <- rbind(x,matrix(0,5,ncol(x)))
-  ahead <- matrix(0,n,ncol(x))
-  for(k in 0:4) ahead <- ahead + act[seq_len(n)+k,,drop=FALSE]
-  rest <- matrix(FALSE,n,ncol(x))
-  prev <- rep(TRUE,ncol(x))
-  for(i in seq_len(n)) {
-    prev <- (prev & x[i,]==0) | (!prev & ahead[i,]==0)
-    rest[i,] <- prev
+  out <- matrix(0, nrow = nb, ncol = ncol(x))
+  for (k in seq_len(nb)) {
+    rows <- (k - 1L) * b + seq_len(b)
+    out[k, ] <- colSums(x[rows, , drop = FALSE])
   }
-  rest
-}
-ct_sum <- function(x,b) {
-  stopifnot(nrow(x)%%b==0)
-  matrix(colSums(matrix(x,nrow=b)),nrow=nrow(x)%/%b)
+  out
 }
 # 旧版第 1 行单独输出，后续从第 2 分钟起分箱。先算全部通道，再按删除名单求均值。
-ct_old <- function(x,b,keep=seq_len(ncol(x))) {
-  tailNA <- x
-  for(j in seq_len(ncol(x))) {
-    last <- max(c(0,which(is.na(x[,j]) | x[,j]!=0)))
-    if(last<nrow(x)) tailNA[(last+1L):nrow(x),j] <- NA_real_
+ct_old <- function(x, b, keep = seq_len(ncol(x))) {
+  n <- nrow(x); nc <- ncol(x)
+  tail_na <- x
+  if (n > 0L && nc > 0L) {
+    last_observed <- vapply(seq_len(nc), function(j) {
+      pos <- which(is.na(x[, j]) | x[, j] != 0)
+      if (length(pos)) max(pos) else 0L
+    }, integer(1))
+    for (j in seq_len(nc)) {
+      if (last_observed[j] < n)
+        tail_na[(last_observed[j] + 1L):n, j] <- NA_real_
+    }
   }
   # 如没有额外末行，只导出完整窗口。仍用全部实有分钟判断睡眠和末尾连续零。
-  bins <- function(y) {
-    n <- (nrow(y)-1L)%/%b
-    rbind(y[1,,drop=FALSE],ct_sum(y[1L+seq_len(n*b),,drop=FALSE],b))
+  legacy_bins <- function(y) {
+    complete <- (nrow(y) - 1L) %/% b
+    rbind(y[1, , drop = FALSE],
+          ct_sum(y[1L + seq_len(complete * b), , drop = FALSE], b))
   }
-  a <- bins(tailNA)
-  s <- bins(ct_rest(x))
-  used <- a[,keep,drop=FALSE]
-  avg <- rowMeans(used,na.rm=TRUE)
+  a <- legacy_bins(tail_na)
+  s <- legacy_bins(ct_rest(x))
+  used <- a[, keep, drop = FALSE]
+  avg <- rowMeans(used, na.rm = TRUE)
   avg[is.nan(avg)] <- NA_real_
-  list(activity=avg,sleep=rowMeans(s[,keep,drop=FALSE]),n=rowSums(!is.na(used)),
-       all_activity=a,all_sleep=s)
+  list(activity = avg, sleep = rowMeans(s[, keep, drop = FALSE]),
+       n = rowSums(!is.na(used)), all_activity = a, all_sleep = s)
 }
 
 metrics <- list(
@@ -232,6 +234,7 @@ metrics <- list(
 # 同一连续区间内只判定一次。全天按 1440 分钟，半天按 720 分钟。
 # legacy 模式复现 LDseparate_aquibin + DAMrestcalcHd，先按明暗期拼接再判断。
 # split 模式保留全天分钟状态，只在明暗交界切断段。显式剔除的日期两侧始终分开。
+# Legacy 12 项指标：按评分片段强制边界 + 睡眠状态变化提取段，分组聚合段内计数。
 calc12 <- function(x, blocks, half, method) {
   width <- if(half==0L) 1440L else 720L
   presplit <- identical(method,"presplit")
@@ -258,20 +261,27 @@ calc12 <- function(x, blocks, half, method) {
     }
   }
   stopifnot(sum(vapply(parts,function(p)nrow(p$x),integer(1)))==nday*width)
+  part_rows <- vapply(parts,function(p)nrow(p$x),integer(1))
+  part_id <- rep.int(seq_along(parts),part_rows)
+  all_x <- do.call(rbind,lapply(parts,`[[`,"x"))
+  all_rest <- do.call(rbind,lapply(parts,`[[`,"rest"))
+  if(sum(part_rows)!=nday*width)stop("内部长度不一致")
+  bouts_all <- ld_bout_table(all_x,all_rest,part_id)
   channel <- function(j){
-    bouts <- do.call(rbind,lapply(parts,function(p){
-      u <- rle(p$rest[,j])
-      counts <- diff(c(0,cumsum(p$x[,j])[cumsum(u$lengths)]))
-      cbind(sleep=u$values,duration=u$lengths,counts=counts)
-    }))
-    R <- bouts[,"sleep"]==1
-    AD <- bouts[!R,"duration"]
-    RD <- bouts[R,"duration"]
-    AC <- bouts[!R,"counts"]
+    bt <- bouts_all[[j]]
+    AD <- bt$duration[!bt$sleep]
+    RD <- bt$duration[bt$sleep]
+    AC <- bt$counts[!bt$sleep]
     av <- function(v) if(length(v)) mean(v) else NA_real_
-    stopifnot(sum(AD)+sum(RD)==nday*width,all(bouts[R,"counts"]==0))
-    c(sum(AC)/nday, sum(AD)/60/nday, sum(AD)/60/nday/(width/60)*100,
-      sum(RD)/60/nday, sum(RD)/60/nday/(width/60)*100,
+    stopifnot(sum(AD)+sum(RD)==nday*width,all(bt$counts[bt$sleep]==0))
+    if(!isTRUE(all.equal(sum(AC),sum(all_x[,j]),tolerance=1e-8)))
+      ct_stop("段内活动量汇总与输入计数不一致。")
+    active_pct <- sum(AD)/60/nday/(width/60)*100
+    rest_pct <- sum(RD)/60/nday/(width/60)*100
+    if(abs(active_pct+rest_pct-100)>1e-8)
+      ct_stop("清醒与睡眠百分比之和不等于 100。")
+    c(sum(AC)/nday, sum(AD)/60/nday, active_pct,
+      sum(RD)/60/nday, rest_pct,
       if(length(AD)) (sum(AC)/nday)/(sum(AD)/nday) else NA_real_,
       length(AD)/nday,av(AD),av(AC[AC>0]),max(c(0,AD))/60,av(RD),max(c(0,RD))/60)
   }
@@ -582,6 +592,72 @@ ld_export <- function(hourly, folder, colours = NULL, preview = interactive(), l
   invisible(figs)
 }
 
+# ---- 共享纯计算内核：零计数连续区间睡眠判定与行为段聚合 ----
+# 区间判定在非负计数下等价于 DAMrestcalc：
+# 1) 每个独立评分区间起点按已静止处理，开头零段整段睡眠；
+# 2) 被正计数夹住的内部零段长度 >= 5 分钟时整段（从第 1 分钟起）睡眠；
+# 3) 末尾零段因补 5 个零的前瞻规则整段睡眠。
+# 末尾补零只用于判定，不进入结果和计数。x 含 NA 时按“缺失=1”和“缺失=0”
+# 两种边界各判一次；缺失分钟恒为 NA，实测分钟仅在两次结论一致时保留。
+ld_rest_interval <- function(x) {
+  n <- nrow(x); m <- ncol(x)
+  if (n == 0L || m == 0L) return(matrix(FALSE, n, m))
+  rest_no_na <- function(v) {
+    out <- matrix(FALSE, n, m)
+    for (j in seq_len(m)) {
+      runs <- rle(v[, j] == 0)
+      k <- length(runs$values)
+      sleep_run <- logical(k)
+      if (k >= 1L) {
+        if (runs$values[1L]) sleep_run[1L] <- TRUE
+        if (k > 1L && runs$values[k]) sleep_run[k] <- TRUE
+        sleep_run <- sleep_run | (runs$values & runs$lengths >= 5L)
+      }
+      out[, j] <- rep(sleep_run, times = runs$lengths)
+    }
+    out
+  }
+  if (anyNA(x)) {
+    gap <- is.na(x)
+    with_activity <- x; with_activity[gap] <- 1
+    with_rest <- x; with_rest[gap] <- 0
+    ra <- rest_no_na(with_activity)
+    rr <- rest_no_na(with_rest)
+    ra[gap | ra != rr] <- NA
+    return(ra)
+  }
+  rest_no_na(x)
+}
+# 按分钟缺口拆分连续区间后分别判定；结果保持原行/列顺序，无行列名。
+ld_rest_blocks <- function(x, blocks) {
+  out <- matrix(FALSE, nrow(x), ncol(x))
+  for (ii in blocks) out[ii, ] <- ld_rest_interval(x[ii, , drop = FALSE])
+  out
+}
+ld_rest_minutes <- function(x, minute) {
+  blocks <- split(seq_len(nrow(x)), cumsum(c(TRUE, diff(minute) != 1)))
+  ld_rest_blocks(x, blocks)
+}
+# 依据“强制切点（part_id 变化）或睡眠状态变化”构造每个通道的行为段，
+# 再用 rowsum 按段聚合原始计数。返回每通道的段睡眠标记、分钟时长、活动计数。
+ld_bout_table <- function(x, rest, part_id) {
+  n <- nrow(x); m <- ncol(x)
+  out <- vector("list", m)
+  force_new <- c(TRUE, part_id[-1L] != part_id[-n])
+  for (j in seq_len(m)) {
+    sleep <- rest[, j]
+    new_bout <- force_new | c(TRUE, sleep[-1L] != sleep[-n])
+    starts <- which(new_bout)
+    ends <- c(starts[-1L] - 1L, n)
+    bout_id <- cumsum(new_bout)
+    out[[j]] <- list(
+      sleep = sleep[starts],
+      duration = as.numeric(ends - starts + 1L),
+      counts = as.numeric(rowsum(x[, j], bout_id, reorder = FALSE)))
+  }
+  out
+}
+
 # ---- 统一计算模块：复现实验室 DAMrestcalc() 的分钟判定和 12 项指标 ----
 # 输入 x 为已选的 1 分钟计数矩阵。每列一个通道，每行一条记录。
 # minute 为同一批行的绝对分钟序号，连续的多个 LD 日保持相连。
@@ -594,45 +670,20 @@ ld_damrestcalc <- function(x, minute) {
       any(!is.finite(minute)) || any(diff(minute) <= 0))
     stop("需要按时间升序、非负且没有缺失的分钟数据。", call. = FALSE)
 
-  period <- 5L
   blocks <- split(seq_len(n), cumsum(c(TRUE, diff(minute) != 1)))
   if (any(lengths(blocks) %% 1440L != 0L))
     stop("每个连续区间需要包含完整的 LD 日。", call. = FALSE)
   days <- n / 1440
-  rest <- matrix(FALSE, n, ncol(x))
+  # 每个连续区间独立评分；part_id 在区间边界强制切段，不跨缺口合并行为段。
+  part_id <- rep.int(seq_along(blocks), lengths(blocks))
+  rest <- ld_rest_blocks(x, blocks)
+  bouts_all <- ld_bout_table(x, rest, part_id)
 
-  for (ii in blocks) {
-    # 对应旧代码的 e[1,t] = "R" 和 act = rbind(a, s)。
-    # 加在末尾的五行零只用来做向前看的判定，不进入时长和活动总量。
-    a <- x[ii, , drop = FALSE]
-    act <- rbind(a, matrix(0, period, ncol(a)))
-    # 当前分钟到后面 4 分钟的活动总和，和旧代码逐窗 sum() 相同。
-    ahead <- matrix(0, nrow(a), ncol(a))
-    for (k in 0:(period - 1L))
-      ahead <- ahead + act[seq_len(nrow(a)) + k, , drop = FALSE]
-    prev_rest <- rep(TRUE, ncol(a))
-    for (i in seq_len(nrow(a))) {
-      # 上一分钟为 R 且本分钟为 0 时继续 R。
-      # 上一分钟为 A 时，含本分钟在内的 5 个计数全部为 0 才切到 R。
-      now <- (prev_rest & a[i, ] == 0) | (!prev_rest & ahead[i, ] == 0)
-      rest[ii[i], ] <- now
-      prev_rest <- now
-    }
-  }
-
-  # R/A 已经按 DAMrestcalc 判好。这里仅用 rle 汇总时长，不重新判定。
-  # 相同状态的两段记录若隔了未选日期，仍算两段。
   one <- function(j) {
-    pieces <- lapply(blocks, function(ii) {
-      b <- rle(rest[ii, j])
-      end <- cumsum(b$lengths)
-      counts <- diff(c(0, cumsum(x[ii, j])[end]))
-      data.frame(rest = b$values, len = b$lengths, counts = counts)
-    })
-    bouts <- do.call(rbind, pieces)
-    AD <- bouts$len[!bouts$rest]
-    RD <- bouts$len[bouts$rest]
-    AC <- bouts$counts[!bouts$rest]
+    bt <- bouts_all[[j]]
+    AD <- bt$duration[!bt$sleep]
+    RD <- bt$duration[bt$sleep]
+    AC <- bt$counts[!bt$sleep]
     # 无对应段时，最长时长沿用旧版的 0，无法定义的均值或比值在 CSV 中留空。
     c(activity_counts_day = sum(AC) / days,
       active_h_day = sum(AD) / 60 / days,
@@ -1041,26 +1092,45 @@ ld_auto <- function(path = NULL, config = NULL) {
   # 同一只果蝇的各天按相同的 ZT 取平均，最后以果蝇为单位计算均值和 SEM。
   opt <- curve_options(ask,config)
   layout <- opt$layout
-  sem <- function(x) if (length(x) > 1L) sd(x) / sqrt(length(x)) else NA_real_
+  sem <- function(x) if (length(x) > 1L) stats::sd(x) / sqrt(length(x)) else NA_real_
+  # 显式组织为 分钟(箱内) × 时段(当天第几箱) × 日期 × 原通道 四维数组。
+  # R 按列存储：分钟变化最快；对分钟维求和后整理为 箱 × (通道 × 日期) 矩阵，
+  # 列顺序保持旧版“同一通道的各天连续排列”，后续跨日统计按该顺序取列。
   bin_sums <- function(x, width) {
     stopifnot(nrow(x) == nd * 1440L, 1440 %% width == 0)
-    matrix(colSums(matrix(x, nrow = width)), nrow = 1440L %/% width)
+    per_day <- 1440L %/% width
+    nch <- ncol(x)
+    arr <- array(x, dim = c(width, per_day, nd, nch))
+    by_minute <- aperm(arr, c(2L, 3L, 4L, 1L))
+    mat <- matrix(by_minute, nrow = per_day * nd * nch, ncol = width)
+    out <- matrix(rowSums(mat), nrow = per_day, ncol = nd * nch)
+    dimnames(out) <- NULL
+    out
   }
+  # 对每个原通道，将连续 nd 列（各天）按行求均值；NA 行传播，全 NA 的 NaN 记 NA。
   across_days <- function(a, partial=FALSE) {
     stopifnot(ncol(a) %% nd == 0L)
-    vapply(seq_len(ncol(a) %/% nd), function(j) {
-      ii <- (j - 1L) * nd + seq_len(nd)
-      v <- rowMeans(a[, ii, drop = FALSE], na.rm=partial)
+    nch <- ncol(a) %/% nd
+    out <- matrix(NA_real_, nrow = nrow(a), ncol = nch)
+    for (j in seq_len(nch)) {
+      cols <- (j - 1L) * nd + seq_len(nd)
+      block <- matrix(a[, cols, drop = FALSE], nrow = nrow(a), ncol = nd)
+      v <- rowMeans(block, na.rm = partial)
       v[is.nan(v)] <- NA_real_
-      v
-    }, numeric(nrow(a)))
+      out[, j] <- v
+    }
+    out
   }
+  # 明暗汇总：分箱整数边界保证不会把单个箱子拆入明暗两期。
   phase_sums <- function(a) {
-    bright <- seq_len(light_min %/% bin)
-    dark <- (length(bright) + 1L):nrow(a)
-    rbind(total = colSums(a), light = colSums(a[bright, , drop = FALSE]),
+    bright_n <- light_min %/% bin
+    bright <- seq_len(bright_n)
+    dark <- seq.int(bright_n + 1L, nrow(a))
+    rbind(total = colSums(a),
+          light = colSums(a[bright, , drop = FALSE]),
           dark = colSums(a[dark, , drop = FALSE]))
   }
+  sem_rows <- function(M) vapply(seq_len(nrow(M)), function(i) sem(M[i, ]), numeric(1))
   summarize_group <- function(m, fit=NULL) {
     ch <- m$keep
     n <- length(ch)
@@ -1075,31 +1145,37 @@ ld_auto <- function(path = NULL, config = NULL) {
     ah <- across_days(a, partial)
     sh <- across_days(s, partial)
     stopifnot(all(sh >= 0 & sh <= bin, na.rm=TRUE))
+    # 曲线表：B 模式 days 为该点各组共同有效的天数；完整模式为 nd。
     profile <- function(A, S, width, raw_bins) {
-      day_count <- if (partial) rowSums(!is.na(raw_bins[,seq_len(nd),drop=FALSE])) else nd
+      day_count <- if (partial) rowSums(!is.na(raw_bins[, seq_len(nd), drop = FALSE])) else nd
       z <- (seq_len(nrow(A)) - 1L) * width
       phase <- ifelse(z >= light_min, "D", ifelse(z + width <= light_min, "L", "M"))
       data.frame(group = m$name, n = n, days = day_count, ZT = z/60,
                  clock_start = clock(on + z), phase = phase, bin_min = width,
                  clock_end = clock(on + z + width),
-                 activity_counts_bin = rowMeans(A), activity_sem = apply(A, 1, sem),
-                 sleep_min_bin = rowMeans(S), sleep_sem = apply(S, 1, sem))
+                 activity_counts_bin = rowMeans(A), activity_sem = sem_rows(A),
+                 sleep_min_bin = rowMeans(S), sleep_sem = sem_rows(S))
     }
     bins <- profile(ah, sh, bin, a)
-    # 保留逐小时旧表。从同一批分钟独立计算小时均值和 SEM，不能将多个 SEM 相加。
-    hourly <- if (bin == 60L) bins else {
+    # 保留逐小时旧表。从同一批分钟重新分箱计算小时均值和 SEM，不把多个 SEM 相加。
+    if (bin == 60L) {
+      hourly <- bins
+    } else {
       hourly_counts <- bin_sums(fit$activity, 60L)
-      profile(across_days(hourly_counts, partial), across_days(bin_sums(fit$rest, 60L),partial),
-              60L, hourly_counts)
+      hourly_s <- bin_sums(fit$rest, 60L)
+      hourly <- profile(across_days(hourly_counts, partial),
+                        across_days(hourly_s, partial), 60L, hourly_counts)
     }
     hourly <- hourly[, c("group","n","days","ZT","clock_start","phase",
                          "activity_counts_bin","activity_sem","sleep_min_bin","sleep_sem")]
     names(hourly)[c(7,9)] <- c("activity_counts_h","sleep_min_h")
     # 导出每只个体的跨天曲线，便于手工核对均值、SEM 和通道差异。
-    individual <- data.frame(group = m$name, file = m$file, channel = rep(ch, each = nrow(bins)),
-        days = rep(bins$days,n), bins[rep(seq_len(nrow(bins)), n), c("ZT","clock_start","clock_end","phase","bin_min")],
+    bin_days <- rep(bins$days, n)
+    individual <- data.frame(group = m$name, file = m$file,
+        channel = rep(ch, each = nrow(bins)), days = bin_days,
+        bins[rep(seq_len(nrow(bins)), n), c("ZT","clock_start","clock_end","phase","bin_min")],
         activity_counts_bin = as.vector(ah), sleep_min_bin = as.vector(sh), row.names = NULL)
-    if (partial) return(list(bins=bins,individual=individual,hourly=hourly))
+    if (partial) return(list(bins = bins, individual = individual, hourly = hourly))
     totals <- rbind(phase_sums(a), phase_sums(s))
     rownames(totals) <- c("activity_counts", "activity_light", "activity_dark",
                           "sleep_min", "sleep_light", "sleep_dark")
@@ -1118,7 +1194,8 @@ ld_auto <- function(path = NULL, config = NULL) {
       group[[k]] <- mean(av[k, ])
       group[[paste0(k, "_sem")]] <- sem(av[k, ])
     }
-    list(bins = bins, individual = individual, hourly = hourly, group = group, per_day = per_day, per_fly = per_fly, dam = dam)
+    list(bins = bins, individual = individual, hourly = hourly, group = group,
+         per_day = per_day, per_fly = per_fly, dam = dam)
   }
   # 全部组在同一个 ZT 点使用同一批日期。两种极端情况只判断相邻分钟的睡眠
   # 是否确定，不用假设的 0 或 1 代替实测计数，也不输出这两次试算的行为指标。
@@ -1126,27 +1203,37 @@ ld_auto <- function(path = NULL, config = NULL) {
   selected_dates <- dates
   curve_results <- NULL
   if (by_bin) {
-    trials <- lapply(active, function(m) {
-      x <- m$x[m$rows, m$keep, drop=FALSE]
+    # B 模式：逐组对保留通道评分，缺失分钟用 0/1 双边界判断不确定性；
+    # 任一参与组任一通道不确定的分钟对所有组、所有保留通道同时置缺失，
+    # 含该分钟的整个分箱在当天无效，再由各 ZT 点按共同有效日期平均。
+    n_rows <- length(idx)
+    invalid <- rep(FALSE, n_rows)
+    trials <- vector("list", length(active))
+    for (j in seq_along(active)) {
+      m <- active[[j]]
+      x <- m$x[m$rows, m$keep, drop = FALSE]
       missing <- is.na(x)
-      check <- function(code) {
-        a <- x
-        a[missing] <- code
-        ld_damrestcalc(a, idx)$rest
+      filled_active <- x
+      filled_active[missing] <- 1
+      rest <- ld_rest_minutes(filled_active, idx)
+      if (any(missing)) {
+        filled_rest <- x
+        filled_rest[missing] <- 0
+        rest_other <- ld_rest_minutes(filled_rest, idx)
+        rest[missing | rest != rest_other] <- NA
       }
-      rest <- check(1)
-      if (any(missing)) rest[missing | rest != check(0)] <- NA
-      list(activity=x, rest=rest)
-    })
-    invalid <- Reduce("|", lapply(trials, function(a) !complete.cases(a$rest, a$activity)))
-    if (!any(colSums(matrix(invalid,nrow=bin))==0L))
-      stop("所选时间没有可用的完整时段，请重新选择日期或减小分箱。",call.=FALSE)
-    curve_results <- lapply(seq_along(active), function(j) {
+      trials[[j]] <- list(activity = x, rest = rest)
+      invalid <- invalid | !complete.cases(rest, x)
+    }
+    if (!any(colSums(matrix(invalid, nrow = bin)) == 0L))
+      stop("所选时间没有可用的完整时段，请重新选择日期或减小分箱。", call. = FALSE)
+    curve_results <- vector("list", length(active))
+    for (j in seq_along(active)) {
       fit <- trials[[j]]
       fit$activity[invalid, ] <- NA_real_
       fit$rest[invalid, ] <- NA
-      summarize_group(active[[j]], fit)
-    })
+      curve_results[[j]] <- summarize_group(active[[j]], fit)
+    }
   }
 
   # 只有共同完整日进入逐日统计。排除整日后，原有算法会按实际日期切分连续区间。
@@ -1299,6 +1386,11 @@ ld_auto <- function(path = NULL, config = NULL) {
 ld_plot = "bf5d174aca05d4dcc786381371766891"))
   known <- c(known, c(ld_auto = "c877a97692dc375dbafaba51207e9321"))
   known <- c(known, c(ld_auto = "a9c0825836d604fd962298ae766dcb22"))
+  # 核心算法重新实现前的 1.8 发布版函数标识（真实基准 previous_id 计算）。
+  known <- c(known, c(
+    ld_auto = "e6b8ff5baf9e5c44ae7e55cca7071ec1",
+    ld_damrestcalc = "227f2d4e0a0e154604610ac35344feae",
+    ld_legacy = "a14236352e3f49efadab4d0cb2b38bda"))
   install <- function(private, entry) {
     present <- function(k) exists(k, envir=target, inherits=FALSE)
     item <- function(where, k) get(k, envir=where, inherits=FALSE)

@@ -13,6 +13,9 @@
 # 选 Fourier_selection.csv 可复用 DD 筛选结果。图上天数独立设置，默认显示全部 LD 和 DD。
 # 通过名单时 group_source=1 人工保留，2 Fourier 达标，3 两种分别画。channel_source=3 仅画达标通道。
 # 例 wplot_auto(path, config=list(layout=3,group_source=3,channel_source=1,from=1,count=12))
+# 核心计算（分钟定位、分箱范围、通道身份、均值/SEM、48小时显示映射、Legacy窗口、
+# 重画校验数据组织）已按 1.3 行为规格重新实现；ggetho/ggplot2/openxlsx 绘图与导出接口沿用。
+# 本说明记录已阅读原实现后的重写范围，不表述为净室开发。
 wplot_auto <- local({
 ct_read <- function(path) {
   # 不依赖操作系统语言，能在中文/日文系统中读取 23 Nov 26。
@@ -135,40 +138,127 @@ write_excel_csv <- function(d,path) {
   writeLines(enc2utf8(capture.output(utils::write.csv(d,row.names=FALSE,na=""))),
              f,sep="\r\n",useBytes=TRUE)
 }
-frame <- function(a,t) {
-  i <- match(t,a$t)
-  list(file=a$file,t=t,light=a$light[i],status=ifelse(is.na(i),"gap",a$status[i]),
-    record=a$record[i],line=a$line[i],x=a$x[i,,drop=FALSE],original=a$original[i,,drop=FALSE],
-    date=a$date[i],clock=a$clock[i])
+# ---- 新计算内核：分钟定位、分箱范围、通道身份、统计与显示映射 ----
+# 明确列出每个真实分箱覆盖的源分钟行区间；所有分箱求和均按原行序归约。
+ft_bin_ranges <- function(nrows, b) {
+  stopifnot(length(nrows) == 1L, length(b) == 1L, b >= 1L, nrows %% b == 0)
+  nb <- nrows %/% b
+  if (!nb) return(data.frame(bin = integer(0), from = integer(0), to = integer(0)))
+  k <- seq_len(nb)
+  data.frame(bin = k, from = (k - 1L) * b + 1L, to = k * b)
 }
-sum_bin <- function(x,b) {
-  stopifnot(nrow(x)%%b==0)
-  matrix(colSums(matrix(x,nrow=b)),nrow=nrow(x)%/%b)
+ft_bin_sum <- function(x, b) {
+  r <- ft_bin_ranges(nrow(x), b)
+  out <- matrix(0, nrow = nrow(r), ncol = ncol(x))
+  for (k in seq_len(nrow(r))) {
+    out[k, ] <- colSums(x[r$from[k]:r$to[k], , drop = FALSE])
+  }
+  out
 }
-
-# 合图用原始读数。异常时段只供复核，保留实际读到的计数，完全缺失的格子留空。
-# 统计始终另用 x。切换合图数据不会改变 x、SEM、n 或 Legacy。
-raw_bins <- function(d,b) {
+sum_bin <- function(x, b) {
+  stopifnot(nrow(x) %% b == 0)
+  ft_bin_sum(x, b)
+}
+ft_bin_flags <- function(status, b) {
+  r <- ft_bin_ranges(length(status), b)
+  out <- logical(nrow(r))
+  for (k in seq_len(nrow(r))) {
+    out[k] <- sum(status[r$from[k]:r$to[k]] != "1") > 0
+  }
+  out
+}
+ft_channel_identity <- function(info) {
+  lapply(seq_len(nrow(info)), function(i) {
+    ex <- as.character(info$excluded[i])
+    drop <- if (identical(ex, "0")) integer() else ct_delete(ex)
+    keep <- setdiff(1:32, drop)
+    list(sheet = info$sheet[i], file = info$file[i], group = info$group[i],
+         drop = drop, keep = keep, cols = sprintf("Ch%02d", keep))
+  })
+}
+ft_keep_ids <- function(tag) {
+  tag <- as.character(tag)
+  if (identical(tag, "0")) integer() else sort(ct_delete(tag))
+}
+# 先把一个月内的时间轴匹配成显式源行号，再按字段装配为 frame。
+ft_minute_pos <- function(source_t, target_t) match(target_t, source_t)
+frame <- function(a, t) {
+  pos <- ft_minute_pos(a$t, t)
+  list(file = a$file, t = t, light = a$light[pos],
+       status = ifelse(is.na(pos), "gap", a$status[pos]),
+       record = a$record[pos], line = a$line[pos],
+       x = a$x[pos, , drop = FALSE], original = a$original[pos, , drop = FALSE],
+       date = a$date[pos], clock = a$clock[pos])
+}
+# 原始读数与主分析值分开：Raw 保留可读原始计数，全缺箱记 NA，并按整机状态标记。
+raw_bins <- function(d, b) {
   m <- d$original
-  if(anyNA(m)){
-    has <- sum_bin(!is.na(m),b)
-    y <- sum_bin(replace(m,is.na(m),0),b)
-    y[has==0] <- NA_real_
-  } else y <- sum_bin(m,b)
-  colnames(y) <- sprintf("Ch%02d",1:32)
-  list(counts=y,flagged=colSums(matrix(d$status!="1",nrow=b))>0)
+  if (anyNA(m)) {
+    readable <- ft_bin_sum(!is.na(m), b)
+    y <- ft_bin_sum(replace(m, is.na(m), 0), b)
+    y[readable == 0] <- NA_real_
+  } else y <- ft_bin_sum(m, b)
+  colnames(y) <- sprintf("Ch%02d", 1:32)
+  list(counts = y, flagged = ft_bin_flags(d$status, b))
 }
-
-# 原始计数与分析表严格分开。先按通道和分钟求和，再对同一时段的保留通道取均值。
-labels_day <- function(days,ld) ifelse(days<=ld,paste("LD",days),paste("DD",days-ld))
-clock <- function(v) sprintf("%02d:%02d",as.integer(v%/%60)%%24L,as.integer(v%%60))
-bins <- function(x) {
+labels_day <- function(days, ld) ifelse(days <= ld, paste("LD", days), paste("DD", days - ld))
+clock <- function(v) sprintf("%02d:%02d", as.integer(v %/% 60) %% 24L, as.integer(v %% 60))
+# 分箱统计：有效计数先求均值，再按原运算次序计算中心化平方和/(n-1)/n 后开方。
+ft_bin_stats <- function(x) {
   n <- rowSums(is.finite(x))
-  m <- rowMeans(x,na.rm=TRUE)
-  m[n==0L] <- NA_real_
-  se <- sqrt(rowSums((x-m)^2,na.rm=TRUE)/pmax(1,n-1)/pmax(1,n))
-  se[n<2L] <- NA_real_
-  data.frame(mean=m,SEM=se,n_valid=n)
+  m <- rowMeans(x, na.rm = TRUE)
+  m[n == 0L] <- NA_real_
+  centered <- rowSums((x - m)^2, na.rm = TRUE)
+  se <- sqrt(centered / pmax(1, n - 1) / pmax(1, n))
+  se[n < 2L] <- NA_real_
+  data.frame(mean = m, SEM = se, n_valid = n)
+}
+bins <- function(x) ft_bin_stats(x)
+# 48 小时双绘的显示格：左侧为所选第 k 天，右侧为同批第 k+1 天，行序与旧版一致。
+ft_display_plan <- function(per, n_days, index) {
+  stopifnot(per >= 1L, length(index) >= 1L, all(index >= 1L & index <= n_days))
+  row <- rep(seq_along(index), each = per)
+  k <- rep(index, each = per)
+  m <- rep(seq_len(per), times = length(index))
+  keep <- k < n_days
+  list(row = row, k = k, m = m,
+       left_pos = (k - 1L) * per + m,
+       keep = keep,
+       right_pos = (k * per + m)[keep])
+}
+geometry <- function(v, a, index) {
+  s <- a$settings
+  per <- 1440L %/% s$bin
+  stopifnot(length(v) == per * length(a$days))
+  plan <- ft_display_plan(per, length(a$days), index)
+  left <- data.frame(x = (plan$m - .5) * s$bin * 60,
+                     y = length(index) + 1L - plan$row,
+                     value = v[plan$left_pos])
+  right <- left[plan$keep, , drop = FALSE]
+  right$x <- right$x + 86400
+  right$value <- v[plan$right_pos]
+  rbind(left, right)
+}
+# 每台 Monitor 请求时间的统一时间表（真实分箱起点、日标签、经过分钟）。
+ft_requested_time <- function(a) {
+  s <- a$settings
+  t <- a$first + seq(0, s$count * 1440 - 1, by = s$bin)
+  list(t = t, data = data.frame(
+    start = ct_fmt(t),
+    day = labels_day(a$days, s$ld)[1 + (t - a$first) %/% 1440],
+    elapsed_min = t - a$first
+  ))
+}
+# Legacy 固定 5 分钟、每行 576 格（两天）的独立窗口映射；首尾用零补齐。
+ft_legacy_windows <- function(days, per_day = 288L, width = 576L) {
+  nr <- days + 1L
+  out <- matrix(NA_integer_, nrow = nr, ncol = width)
+  for (r in 0:days) {
+    src <- r * per_day + seq_len(width) - per_day
+    ok <- src >= 1L & src <= days * per_day
+    out[r + 1L, ok] <- src[ok]
+  }
+  out
 }
 # 通过原文件名、校验值和原通道编号关联，不按结果表行号猜测个体。
 check_selection <- function(q,info=NULL) {
@@ -201,10 +291,9 @@ check_selection <- function(q,info=NULL) {
   q
 }
 fourier_set <- function(a) {
-  lapply(seq_along(a$x),function(i){
-    tag <- as.character(a$selection$fourier_keep[i])
-    ids <- if(tag=="0")integer() else sort(ct_delete(tag))
-    a$x[[i]][,sprintf("Ch%02d",ids),drop=FALSE]
+  lapply(seq_along(a$x), function(i) {
+    ids <- ft_keep_ids(a$selection$fourier_keep[i])
+    a$x[[i]][, sprintf("Ch%02d", ids), drop = FALSE]
   })
 }
 panel_set <- function(a,src) {
@@ -225,9 +314,7 @@ book <- function(a,where,issues) {
   s <- a$settings
   add("Settings",s,c(15,14,14,14,14,14,14,23,23,24))
   add("Groups",a$info,c(12,34,25,10,29,45,40))
-  t <- a$first+seq(0,s$count*1440-1,by=s$bin)
-  time <- data.frame(start=ct_fmt(t),day=labels_day(a$days,s$ld)[1+(t-a$first)%/%1440],
-                     elapsed_min=t-a$first)
+  time <- ft_requested_time(a)$data
   for(i in seq_along(a$x)){
     x <- a$x[[i]]
     d <- cbind(time,bins(x),as.data.frame(x))
@@ -354,93 +441,90 @@ read_raw <- function(a,path) {
     r
   })
 }
-# 复现旧版首尾补空白、第一天从右半行开始。真实分钟缺行时，不编造原始读数。
-legacy_pdf <- function(x,days,path,label,individual) {
-  pad <- matrix(0,nrow=288,ncol=ncol(x))
-  a <- rbind(pad,x,pad)
-  rows <- min(days+1L,96L)
-  grDevices::pdf(path,width=8,height=rows,onefile=TRUE,useDingbats=FALSE)
+# 复现旧版首尾补空白、第一天从右半行开始。显示用零补齐，不写回原始读数。
+legacy_pdf <- function(x, days, path, label, individual) {
+  pad_size <- 288L
+  win <- ft_legacy_windows(days, pad_size, 576L)
+  rows <- min(days + 1L, 96L)
+  grDevices::pdf(path, width = 8, height = rows, onefile = TRUE, useDingbats = FALSE)
   on.exit(grDevices::dev.off())
-  graphics::par(oma=c(2,0,3,0),mfcol=c(rows,1),pin=c(3.5,.5),ps=9,
-    las=1,tcl=.2,plt=c(.1,.95,.05,.95))
-  for(j in seq_len(ncol(a))) {
-    title <- if(individual)paste(label,"_",j) else label[j]
-    tag <- iconv(title,from="",to="latin1",sub=NA)
-    if(is.na(tag))tag <- if(individual)paste("Channel",j) else paste("Group",j)
-    if(days+1L>rows&&j>1L)graphics::par(mfcol=c(rows,1),ps=9,plt=c(.1,.95,.05,.95))
-    for(k in 0:days){
-      v <- a[k*288+seq_len(576),j]
-      graphics::plot(1:576,v,type="h",xlab="",ylab="",xaxt="n",yaxt="n",las=1,
-                     bty="n",ylim=if(individual)c(0,50)else c(0,30))
-      graphics::axis(1,labels=FALSE,xaxp=c(0,576,8),tcl=-.2)
-      if(k%%rows==0L)graphics::mtext(side=3,line=1,outer=TRUE,text=tag,cex=1.5)
+  graphics::par(oma = c(2, 0, 3, 0), mfcol = c(rows, 1), pin = c(3.5, .5), ps = 9,
+    las = 1, tcl = .2, plt = c(.1, .95, .05, .95))
+  for (j in seq_len(ncol(x))) {
+    title <- if (individual) paste(label, "_", j) else label[j]
+    tag <- iconv(title, from = "", to = "latin1", sub = NA)
+    if (is.na(tag)) tag <- if (individual) paste("Channel", j) else paste("Group", j)
+    if (days + 1L > rows && j > 1L)
+      graphics::par(mfcol = c(rows, 1), ps = 9, plt = c(.1, .95, .05, .95))
+    for (k in 0:days) {
+      idx <- win[k + 1L, ]
+      v <- numeric(576L)
+      ok <- !is.na(idx)
+      if (any(ok)) v[ok] <- x[idx[ok], j]
+      graphics::plot(1:576, v, type = "h", xlab = "", ylab = "", xaxt = "n", yaxt = "n",
+                     las = 1, bty = "n", ylim = if (individual) c(0, 50) else c(0, 30))
+      graphics::axis(1, labels = FALSE, xaxp = c(0, 576, 8), tcl = -.2)
+      if (k %% rows == 0L)
+        graphics::mtext(side = 3, line = 1, outer = TRUE, text = tag, cex = 1.5)
     }
   }
 }
-save_legacy <- function(z,a,out,files) {
-  folder <- file.path(out,"Legacy")
+save_legacy <- function(z, a, out, files) {
+  folder <- file.path(out, "Legacy")
   dir.create(folder)
-  dir.create(file.path(folder,"Minutes"))
+  dir.create(file.path(folder, "Minutes"))
   msg <- c("Minutes contains the selected full days at 1 minute per row. All 32 channels are retained.",
     "Legacy PDFs use raw counts at 5 min per bin, with the first day on the right as in wplot.",
     "Original activity limits are 50 per individual and 30 per group. See Groups in Actogram.xlsx for channel selection.",
     "If present, status errors keep original numeric counts. Missing timestamps are never filled with zeros.")
   avg <- list()
-  if(!is.null(a$selection)){
-    fx <- fourier_set(a)
-    favg <- vector("list",length(z))
-    msg <- c(msg,"averageWplot.pdf uses the DD Fourier selection. averageWplot_manual.pdf uses the manual list.")
-  }
-  for(i in seq_along(z)){
+  fx <- if (is.null(a$selection)) NULL else fourier_set(a)
+  favg <- if (is.null(a$selection)) NULL else vector("list", length(z))
+  if (!is.null(a$selection))
+    msg <- c(msg, "averageWplot.pdf uses the DD Fourier selection. averageWplot_manual.pdf uses the manual list.")
+  for (i in seq_along(z)) {
     d <- z[[i]]
-    if(any(d$status=="gap")){
-      msg<-c(msg,paste(d$file,"Missing timestamps. Legacy TXT and PDF unavailable."));next
+    if (any(d$status == "gap")) {
+      msg <- c(msg, paste(d$file, "Missing timestamps. Legacy TXT and PDF unavailable."))
+      next
     }
-    rows <- readLines(files[i],warn=FALSE,encoding="UTF-8")[d$line]
-    dst <- file.path(folder,"Minutes",d$file)
-    writeLines(rows,dst,useBytes=TRUE)
-    if(!identical(rows,readLines(dst,warn=FALSE,encoding="UTF-8")))ct_stop("截取文件写入核对失败。")
-    if(anyNA(d$original)){
-      msg<-c(msg,paste(d$file,"Non-numeric counts. Legacy PDF unavailable."));next
+    rows <- readLines(files[i], warn = FALSE, encoding = "UTF-8")[d$line]
+    dst <- file.path(folder, "Minutes", d$file)
+    writeLines(rows, dst, useBytes = TRUE)
+    if (!identical(rows, readLines(dst, warn = FALSE, encoding = "UTF-8")))
+      ct_stop("截取文件写入核对失败。")
+    if (anyNA(d$original)) {
+      msg <- c(msg, paste(d$file, "Non-numeric counts. Legacy PDF unavailable."))
+      next
     }
-    y <- sum_bin(d$original,5)
-    id <- as.integer(sub("^Ch","",colnames(a$x[[i]])))
-    avg[[i]] <- rowMeans(y[,id,drop=FALSE])
-    if(!is.null(a$selection)&&ncol(fx[[i]])){
-      fid <- as.integer(sub("^Ch","",colnames(fx[[i]])))
-      favg[[i]] <- rowMeans(y[,fid,drop=FALSE])
+    y <- ft_bin_sum(d$original, 5L)
+    id <- as.integer(sub("^Ch", "", colnames(a$x[[i]])))
+    avg[[i]] <- rowMeans(y[, id, drop = FALSE])
+    if (!is.null(a$selection) && ncol(fx[[i]])) {
+      fid <- as.integer(sub("^Ch", "", colnames(fx[[i]])))
+      favg[[i]] <- rowMeans(y[, fid, drop = FALSE])
     }
     stem <- tools::file_path_sans_ext(d$file)
-    legacy_pdf(y,a$settings$count,file.path(folder,paste0(stem," wplot.pdf")),stem,TRUE)
+    legacy_pdf(y, a$settings$count, file.path(folder, paste0(stem, " wplot.pdf")), stem, TRUE)
   }
-  if(!is.null(a$selection)){
-    has <- lengths(favg)>0
-    if(any(has))legacy_pdf(do.call(cbind,favg[has]),a$settings$count,file.path(folder,"averageWplot.pdf"),a$info$group[has],FALSE)
-    if(any(!has))msg <- c(msg,paste("No eligible flies or missing source data:",a$info$group[!has]))
+  if (!is.null(a$selection)) {
+    has <- lengths(favg) > 0
+    if (any(has))
+      legacy_pdf(do.call(cbind, favg[has]), a$settings$count,
+                 file.path(folder, "averageWplot.pdf"), a$info$group[has], FALSE)
+    if (any(!has))
+      msg <- c(msg, paste("No eligible flies or missing source data:", a$info$group[!has]))
   }
-  if(length(avg)==length(z)&&all(lengths(avg)>0)){
-    name <- if(is.null(a$selection))"averageWplot.pdf" else "averageWplot_manual.pdf"
-    legacy_pdf(do.call(cbind,avg),a$settings$count,file.path(folder,name),a$info$group,FALSE)
-  } else msg <- c(msg,"Legacy manual group plot unavailable for this batch. See notes above.")
-  writeLines(enc2utf8(msg),file.path(folder,"Legacy_readme.txt"),useBytes=TRUE)
+  if (length(avg) == length(z) && all(lengths(avg) > 0)) {
+    name <- if (is.null(a$selection)) "averageWplot.pdf" else "averageWplot_manual.pdf"
+    legacy_pdf(do.call(cbind, avg), a$settings$count, file.path(folder, name),
+               a$info$group, FALSE)
+  } else msg <- c(msg, "Legacy manual group plot unavailable for this batch. See notes above.")
+  writeLines(enc2utf8(msg), file.path(folder, "Legacy_readme.txt"), useBytes = TRUE)
   invisible(avg)
 }
 
-# 双绘只在显示时复制相邻两天。最后一行的右半留白，不能视为 0。
-geometry <- function(v,a,index) {
-  s <- a$settings
-  per <- 1440L%/%s$bin
-  stopifnot(length(v)==per*length(a$days))
-  row <- rep(seq_along(index),each=per)
-  k <- rep(index,each=per)
-  m <- rep(seq_len(per),length(index))
-  left <- data.frame(x=(m-.5)*s$bin*60,y=length(index)+1L-row,
-                     value=v[(k-1L)*per+m])
-  right <- left[k<length(a$days),,drop=FALSE]
-  right$x <- right$x+86400
-  right$value <- v[(k*per+m)[k<length(a$days)]]
-  rbind(left,right)
-}
+# 48 小时双绘几何见上方 ft_display_plan()/geometry()。
 draw <- function(v,a,idx,tag,limit,pt,panels=NULL) {
   s <- a$settings
   b <- s$bin
@@ -592,8 +676,7 @@ figures <- function(a,opts,where) {
   for(mode in variants)dir.create(file.path(where,folders[mode]))
   mode <- 1L
   if(indiv)dir.create(file.path(where,"Individuals"))
-  days <- seq_along(a$days)
-  pages <- split(days,(days-1L)%/%24L)
+  pages <- ft_page_index(seq_along(a$days))
   rec <- list()
   stem <- function(j) paste0(a$info$sheet[j],"_",substr(gsub("[^[:alnum:]_.-]","_",a$info$group[j]),1,54))
   suffix <- function(k)if(length(pages)>1L)sprintf("_%02d",k) else ""
@@ -694,6 +777,33 @@ figures <- function(a,opts,where) {
 }
 
 # 与 1.8 一致，只使用手动选中的名单，从不搜索其它 QC 文件夹。
+# ---- 共同时间范围、实验日与绘图窗口纯函数 ----
+ft_time_bounds <- function(z) {
+  lo <- max(vapply(z, function(d) d$t[1], numeric(1)))
+  hi <- min(vapply(z, function(d) tail(d$t, 1), numeric(1)))
+  list(lo = lo, hi = hi)
+}
+ft_day_begin <- function(lo, on_min) lo + (on_min - lo) %% 1440L
+ft_day_total <- function(hi, begin) (hi + 1 - begin) %/% 1440L
+ft_full_days_grid <- function(begin, total) begin - 1 + seq_len(total * 1440)
+ft_guess_one <- function(d, full) {
+  ii <- match(full, d$t)
+  ok <- !is.na(ii) & d$status[ii] == "1"
+  if (!all(d$light[ii][ok] %in% c("0", "1"))) return(NA_integer_)
+  valid <- colSums(matrix(ok, 1440L))
+  n <- colSums(matrix(ok & d$light[ii] == "1", 1440L))
+  if (any(valid == n) || any(diff(as.integer(n > 0)) > 0)) return(NA_integer_)
+  as.integer(sum(n > 0))
+}
+ft_guess_ld <- function(z, full) vapply(z, ft_guess_one, integer(1), full = full)
+ft_plot_window <- function(begin, total, from, count) {
+  days <- from - 1 + seq_len(count)
+  first <- begin + (from - 1) * 1440
+  end <- first + count * 1440
+  times <- first - 1 + seq_len(count * 1440)
+  list(days = days, first = first, end = end, times = times)
+}
+ft_page_index <- function(days) split(days, (days - 1L) %/% 24L)
 function(path=NULL,config=NULL) {
   batch <- !is.null(config)
   if(batch&&!is.list(config))ct_stop("config 请用 list。")
@@ -768,8 +878,9 @@ function(path=NULL,config=NULL) {
     md <- unname(tools::md5sum(files))
     if(anyNA(md)||(!is.null(q)&&!identical(tolower(md),tolower(q$md5))))ct_stop("原始文件无法核对。")
     z <- lapply(files,function(f){cat("读取 ",basename(f),"\n");ct_read(f)})
-    lo <- max(vapply(z,function(d)d$t[1],numeric(1)))
-    hi <- min(vapply(z,function(d)tail(d$t,1),numeric(1)))
+    bounds <- ft_time_bounds(z)
+    lo <- bounds$lo
+    hi <- bounds$hi
     cat("共同时间范围  ",ct_fmt(lo)," 至 ",ct_fmt(hi),"\n",sep="")
     setting <- function(k,def)if(!is.null(q)&&k%in%names(q))q[[k]][1] else def
     if(is.null(ft)){
@@ -781,19 +892,11 @@ function(path=NULL,config=NULL) {
       cat("沿用原灯控设置  ",on," / ",off,"\n",sep="")
     }
     if(off==on)ct_stop("开灯和关灯时刻不能相同。")
-    begin <- lo+(ct_clock(on)-lo)%%1440L
-    total <- (hi+1-begin)%/%1440L
+    begin <- ft_day_begin(lo,ct_clock(on))
+    total <- ft_day_total(hi,begin)
     if(total<1)ct_stop("按此起点没有完整实验日。")
-    full <- begin-1+seq_len(total*1440)
-    guess <- vapply(z,function(d){
-      ii <- match(full,d$t)
-      ok <- !is.na(ii)&d$status[ii]=="1"
-      if(!all(d$light[ii][ok]%in%c("0","1")))return(NA_integer_)
-      valid <- colSums(matrix(ok,1440L))
-      n <- colSums(matrix(ok & d$light[ii]=="1",1440L))
-      if(any(valid==n)||any(diff(as.integer(n>0))>0))return(NA_integer_)
-      as.integer(sum(n>0))
-    },integer(1))
+    full <- ft_full_days_grid(begin,total)
+    guess <- ft_guess_ld(z,full)
     defld <- if(length(unique(guess))==1&&!anyNA(guess))guess[1] else ""
     if(is.null(ft)){
       cat("共 ",total," 天。第 10 列仅供预填，LD 天数按灯控记录确认。\n",sep="")
@@ -809,10 +912,11 @@ function(path=NULL,config=NULL) {
     print(data.frame(day=tt,period=labels_day(tt,ld),start=ct_fmt(begin+(tt-1)*1440)),row.names=FALSE)
     from <- num("from","从第几天开始",1,tt)
     count <- num("count","连续画几天",total+1-from,seq_len(total+1-from))
-    days <- from-1+seq_len(count)
-    first <- begin+(from-1)*1440
-    end <- first+count*1440
-    times <- first-1+seq_len(count*1440)
+    win <- ft_plot_window(begin,total,from,count)
+    days <- win$days
+    first <- win$first
+    end <- win$end
+    times <- win$times
     cat("本次时段  ",ct_fmt(first)," 至 ",ct_fmt(end),"（不含终点）\n",sep="")
     if(!is.null(q)){
       beyond <- any(q$start>ct_fmt(first)|q$end_inclusive<ct_fmt(end-1))

@@ -10,6 +10,8 @@
 #   x_pt=10, y_pt=10, title_pt=12, star_pt=16, width_pct=100))
 # 使用公开的 ggplot2、ggprism 和 patchwork 接口。统计采用 R stats。
 # https://ggplot2.tidyverse.org/  https://csdaw.github.io/ggprism/  https://patchwork.data-imaginist.com/
+# 核心计算（ct_rest、calc12、plan_days、make_tasks、derive）在核对原版 1.8
+# 行为后重新实现；交互、统计、绘图与结果导出沿用原项目实现。
 dam_auto <- local({
 options_needed <- c(ggplot2="3.4.0",ggprism="1.0.5",patchwork="1.1.0",openxlsx="4.2.0")
 metrics <- data.frame(
@@ -217,35 +219,56 @@ ct_days <- function(z,on) {
   },integer(1))
   list(days=days,start=first,ld=if(length(unique(known))==1) known[1] else NA_integer_)
 }
-# 与 LD 统一版 DAMrestcalc 一致。区间起点设为 R，区间末尾的补零只用于判断。
+# 与 LD 统一版 DAMrestcalc 一致：连续 5 分钟静止判为睡眠。
+# 本实现按原版已验证的输入输出行为重新推导为“零计数连续区间 + 首尾边界规则”，
+# 不再使用逐分钟状态循环。输入计数为非负值：0 为静止，正计数为活动。
+# 非负输入下，旧版递推等价于：开头零段整段睡眠；被正计数夹住的零段长度 >= 5
+# 时整段睡眠；位于末尾的零段因补零前瞻整段睡眠。末尾补零只参与判断，不写入数据。
 # 一次处理整段，跨半小时、跨天、LD 转 DD 时都不重置状态。
 ct_rest <- function(x) {
-  # 分别检查缺失分钟有活动和无活动这两种边界。只有判定相同的实测分钟才保留。
-  # 两种情况只用于检查相邻静止是否满 5 分钟，不会将假设值写进结果。
-  if(anyNA(x)) {
-    gap <- is.na(x)
-    x[gap] <- 1
-    r <- ct_rest(x)
-    x[gap] <- 0
-    r[gap | r!=ct_rest(x)] <- NA
-    return(r)
-  }
   n <- nrow(x)
-  act <- rbind(x,matrix(0,5,ncol(x)))
-  ahead <- matrix(0,n,ncol(x))
-  for(k in 0:4) ahead <- ahead + act[seq_len(n)+k,,drop=FALSE]
-  rest <- matrix(FALSE,n,ncol(x))
-  prev <- rep(TRUE,ncol(x))
-  for(i in seq_len(n)) {
-    prev <- (prev & x[i,]==0) | (!prev & ahead[i,]==0)
-    rest[i,] <- prev
+  m <- ncol(x)
+  if (n == 0L || m == 0L) return(matrix(FALSE, n, m))
+  rest_no_na <- function(v) {
+    out <- matrix(FALSE, n, m)
+    for (j in seq_len(m)) {
+      # rle 仅用于识别原始零计数的连续区间，不构建字符状态矩阵。
+      runs <- rle(v[, j] == 0)
+      k <- length(runs$values)
+      sleep_run <- logical(k)
+      if (k >= 1L) {
+        # 记录起点按已静止处理：首个零段整段计入睡眠。
+        if (runs$values[1L]) sleep_run[1L] <- TRUE
+        # 末尾补零前瞻：最后一个零段即使位于正计数之后也整段计入睡眠。
+        if (k > 1L && runs$values[k]) sleep_run[k] <- TRUE
+        # 内部零段：长度达到 5 分钟时从第 1 分钟起整段计入睡眠。
+        sleep_run <- sleep_run | (runs$values & runs$lengths >= 5L)
+      }
+      out[, j] <- rep(sleep_run, times = runs$lengths)
+    }
+    out
   }
-  rest
+  if (anyNA(x)) {
+    # 缺失分钟分别按有活动(1)和无活动(0)两种边界各判定一次；
+    # 缺失位置恒为 NA，实测分钟仅在两种假设结论一致时保留，否则为 NA。
+    gap <- is.na(x)
+    with_active <- x
+    with_active[gap] <- 1
+    with_rest <- x
+    with_rest[gap] <- 0
+    r_active <- rest_no_na(with_active)
+    r_rest <- rest_no_na(with_rest)
+    r_active[gap | r_active != r_rest] <- NA
+    return(r_active)
+  }
+  rest_no_na(x)
 }
 
 # 同一连续区间内只判定一次。全天按 1440 分钟，半天按 720 分钟。
 # legacy 模式复现 LDseparate_aquibin + DAMrestcalcHd，先按明暗期拼接再判断。
 # split 模式保留全天分钟状态，只在明暗交界切断段。显式剔除的日期两侧始终分开。
+# 新实现按评分片段构造强制边界，再由睡眠状态变化生成段起点/终点，
+# 用分组求和统计段内活动量，最后汇总出 12 项指标（不逐行改写 rle+累积和差分）。
 calc12 <- function(x, blocks, half, method) {
   width <- if(half==0L) 1440L else 720L
   presplit <- identical(method,"presplit")
@@ -272,20 +295,40 @@ calc12 <- function(x, blocks, half, method) {
     }
   }
   stopifnot(sum(vapply(parts,function(p)nrow(p$x),integer(1)))==nday*width)
+  # 拼接所有评分片段；part_id 标记强制边界，片段首行一律开启新段。
+  part_rows <- vapply(parts,function(p)nrow(p$x),integer(1))
+  part_id <- rep.int(seq_along(parts),part_rows)
+  total_rows <- sum(part_rows)
+  all_x <- do.call(rbind,lapply(parts,`[[`,"x"))
+  all_rest <- do.call(rbind,lapply(parts,`[[`,"rest"))
+  if(total_rows!=nday*width)stop("内部长度不一致")
+  force_new <- c(TRUE, part_id[-1L]!=part_id[-total_rows])
   channel <- function(j){
-    bouts <- do.call(rbind,lapply(parts,function(p){
-      u <- rle(p$rest[,j])
-      counts <- diff(c(0,cumsum(p$x[,j])[cumsum(u$lengths)]))
-      cbind(sleep=u$values,duration=u$lengths,counts=counts)
-    }))
-    R <- bouts[,"sleep"]==1
-    AD <- bouts[!R,"duration"]
-    RD <- bouts[R,"duration"]
-    AC <- bouts[!R,"counts"]
+    sleep <- all_rest[,j]
+    # 强制边界或睡眠状态变化处开始一个新段。
+    new_bout <- force_new | c(TRUE, sleep[-1L]!=sleep[-total_rows])
+    starts <- which(new_bout)
+    ends <- c(starts[-1L]-1L,total_rows)
+    duration <- as.numeric(ends-starts+1L)
+    bout_sleep <- sleep[starts]
+    # 同一段内计数用分组求和；输入为有限整数计数，结果与逐段求和无差异。
+    bout_id <- cumsum(new_bout)
+    counts <- as.numeric(rowsum(all_x[,j],bout_id,reorder=FALSE))
+    awake <- !bout_sleep
+    AD <- duration[awake]
+    RD <- duration[!awake]
+    AC <- counts[awake]
     av <- function(v) if(length(v)) mean(v) else NA_real_
-    stopifnot(sum(AD)+sum(RD)==nday*width,all(bouts[R,"counts"]==0))
-    c(sum(AC)/nday, sum(AD)/60/nday, sum(AD)/60/nday/(width/60)*100,
-      sum(RD)/60/nday, sum(RD)/60/nday/(width/60)*100,
+    total_count <- sum(all_x[,j])
+    stopifnot(sum(AD)+sum(RD)==nday*width,all(counts[!awake]==0))
+    if(!isTRUE(all.equal(sum(AC),total_count,tolerance=1e-10)))
+      ct_stop("段内活动量汇总与输入计数不一致。")
+    active_pct <- sum(AD)/60/nday/(width/60)*100
+    rest_pct <- sum(RD)/60/nday/(width/60)*100
+    if(abs(active_pct+rest_pct-100)>1e-8)
+      ct_stop("清醒与睡眠百分比之和不等于 100。")
+    c(sum(AC)/nday, sum(AD)/60/nday, active_pct,
+      sum(RD)/60/nday, rest_pct,
       if(length(AD)) (sum(AC)/nday)/(sum(AD)/nday) else NA_real_,
       length(AD)/nday,av(AD),av(AC[AC>0]),max(c(0,AD))/60,av(RD),max(c(0,RD))/60)
   }
@@ -294,6 +337,8 @@ calc12 <- function(x, blocks, half, method) {
   ans
 }
 
+# 把所选单元（完整日或预拆分半天）映射为行号，按共同异常状态筛选，
+# 并在同一 LD/DD 条件下仅把连续保留的单元合并为评分块。
 plan_days <- function(z,on,ld,days,policy) {
   presplit <- z[[1]]$phase!="full"
   width <- if(presplit)720L else 1440L
@@ -304,21 +349,23 @@ plan_days <- function(z,on,ld,days,policy) {
   starts <- span$start+(days-1L)*width
   rows <- lapply(starts,function(s)s-1L+seq_len(width))
   issues <- ct_issues(z,unlist(rows))
-  bad <- vapply(rows,function(v)any(vapply(z,function(x)any(x$status[v]!="1"),logical(1))),logical(1))
-  use <- if(policy=="raw") rep(TRUE,length(days)) else !bad
-  table <- data.frame(day=days,start=ct_fmt(z[[1]]$t[starts]),regime=ifelse(days<=ld,"LD","DD"),
-                      abnormal=bad,included=use)
+  abnormal <- vapply(rows,function(v)any(vapply(z,function(d)any(d$status[v]!="1"),logical(1))),logical(1))
+  included <- if(policy=="raw") rep(TRUE,length(days)) else !abnormal
+  table <- data.frame(day=days,start=ct_fmt(z[[1]]$t[starts]),
+                      regime=ifelse(days<=ld,"LD","DD"),
+                      abnormal=abnormal,included=included)
   if(presplit){
     table$phase <- z[[1]]$phase
     table$last_minute <- ct_fmt(z[[1]]$t[starts+719L])
   }
   plans <- list()
-  for(l in unique(table$regime[use])){
-    k <- which(use & table$regime==l)
-    chunks <- split(k,cumsum(c(TRUE,diff(days[k])!=1)))
-    plans[[l]] <- list(blocks=lapply(chunks,function(b)unlist(rows[b],use.names=FALSE)),days=days[k])
+  for(regime in unique(table$regime[included])){
+    idx <- which(included & table$regime==regime)
+    chunks <- split(idx,cumsum(c(TRUE,diff(days[idx])!=1)))
+    blocks <- lapply(chunks,function(b)unlist(rows[b],use.names=FALSE))
+    plans[[regime]] <- list(blocks=blocks,days=days[idx])
   }
-  list(plans=plans,dates=table,issues=issues,rows=unlist(rows[use],use.names=FALSE))
+  list(plans=plans,dates=table,issues=issues,rows=unlist(rows[included],use.names=FALSE))
 }
 
 # 旧版 result*.csv 输入。严格核对 12 行的顺序与通道形状，防止误读其他 CSV。
@@ -343,6 +390,7 @@ import_batch <- function(path){
   f[order(as.numeric(sub("^.*monitor([0-9]+).*","\\1",tolower(basename(f)))))]
 }
 # 每个文件为一组，先计算 32 通道，再按各文件的删除名单得到统计样本。
+# 新实现预分配个体表槽位并单独生成旧格式明细，保持原字段顺序与行顺序。
 derive <- function(files,source,sets,groups,exclude) {
   if(length(groups)!=length(files)||length(exclude)!=length(files)||anyNA(groups)||
      anyDuplicated(groups)||any(!nzchar(trimws(groups))))ct_stop("每个文件需一个不同的非空组名和一份删除名单。")
@@ -350,13 +398,17 @@ derive <- function(files,source,sets,groups,exclude) {
   info <- data.frame(group=groups,file=basename(files),n=lengths(keep),
              excluded=vapply(keep,function(k)paste(setdiff(1:32,k),collapse=","),character(1)),
              kept=vapply(keep,paste,collapse=",",character(1)))
-  all <- details <- list()
+  n_slots <- length(sets)*length(groups)
+  all <- vector("list",n_slots)
+  details <- list()
+  pos <- 0L
   for(task in sets){
     for(j in seq_along(groups)){
       if(!is.null(task$blocks)) a <- calc12(source[[j]]$original,task$blocks,task$half,task$method)
       else a <- source[[j]]
       ix <- keep[[j]]
-      all[[length(all)+1L]] <- data.frame(section=task$name,group=groups[j],file=basename(files[j]),
+      pos <- pos+1L
+      all[[pos]] <- data.frame(section=task$name,group=groups[j],file=basename(files[j]),
                       channel=ix,days=task$n,a[ix,,drop=FALSE],check.names=FALSE)
       if(!is.null(task$blocks)){
         old <- as.data.frame(t(a))
@@ -370,13 +422,14 @@ derive <- function(files,source,sets,groups,exclude) {
   }
   list(individual=bind(all),channels=info,detail=details)
 }
+# 按 regime 和所做时段生成任务名、天数与连续块引用。
 make_tasks <- function(plan,part,method) {
   tasks <- list()
-  for(s in names(plan$plans)) {
-    p <- plan$plans[[s]]
+  for(regime in names(plan$plans)) {
+    p <- plan$plans[[regime]]
+    labels <- if(regime=="LD") c("24h","Light","Dark") else c("24h","Subjective_day","Subjective_night")
     for(h in part) {
-      label <- if(s=="LD") c("24h","Light","Dark") else c("24h","Subjective_day","Subjective_night")
-      tasks[[length(tasks)+1L]] <- list(name=paste(s,label[h+1L],sep="_"),
+      tasks[[length(tasks)+1L]] <- list(name=paste(regime,labels[h+1L],sep="_"),
               n=length(p$days),blocks=p$blocks,half=h,method=method)
     }
   }

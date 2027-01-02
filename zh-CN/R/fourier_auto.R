@@ -9,6 +9,9 @@
 # 文件夹中每台 Monitor 是一组。指定名单时省略 groups 和 exclude。跨名单时段前要重新确认。
 # Legacy/sepdata 保存旧版截取 TXT、Fourier/ 中的完整频谱和 FourierResult.csv。
 # 用 wplot_auto() 1.3 读取 Fourier_selection.csv 可画相同个体在任意 LD/DD 时段的节律图。
+# 核心计算（时间窗与 DD 规划、data_sep 截取核对、周期扫描、峰位/筛选、批次汇总与 Legacy 行号）
+# 已按 1.1 行为规格重新实现；绘图、重画、交互、文件读取和输出结构沿用原项目实现。
+# 本说明记录已阅读原实现后的重写范围，不表述为净室开发。
 fourier_auto <- local({
 ct_read <- function(path) {
   # 不依赖操作系统语言，能在中文/日文系统中读取 23 Nov 26。
@@ -140,109 +143,186 @@ bind <- function(x) {
 }
 labels_day <- function(days,ld) ifelse(days<=ld,paste("LD",days),paste("DD",days-ld))
 clock <- function(v) sprintf("%02d:%02d",as.integer(v%/%60)%%24L,as.integer(v%%60))
-# 逐分钟扫描。保留原版三角函数的运算次序、2/N 归一化和并列峰取最早周期的规则。
-scan_periods <- function(m,periods) {
+# ---- 核心数值内核：分块相位权重与逐通道投影 ----------------------------
+# 候选周期按有限大小分块构造相位和权重矩阵并预分配输出，避免一次生成
+# N × 全部候选数 × 32 的巨大数组；每个候选仍严格按原版的 p=N/j、
+# arg=2*pi*p*i/N、((m*cos)*2/N) 的求值顺序以及逐列行序归约，保证兼容。
+ft_scan_core <- function(m, periods, block = 32L) {
   n <- nrow(m)
   i <- seq_len(n)
-  stopifnot(n>=2L,ncol(m)==32L,!anyNA(m))
-  powers <- vapply(periods,function(j){
-    p <- n/j
-    arg <- 2*pi*p*i/n
-    u <- colSums((m*cos(arg))*2/n)
-    v <- colSums((m*sin(arg))*2/n)
-    u*u+v*v
-  },numeric(32L))
-  ans <- cbind(periods,t(powers))
-  colnames(ans) <- c("",paste0("V",11:42))
-  ans
-}
-empty_grid <- function(periods){
-  y <- cbind(periods,matrix(NA_real_,nrow=length(periods),ncol=32))
-  colnames(y) <- c("",paste0("V",11:42))
-  y
-}
-maxima <- function(grid){
-  t(vapply(2:33,function(j){
-    idx <- which.max(grid[,j])
-    if(!length(idx))return(c(NA_real_,NA_real_))
-    unname(grid[idx,c(1,j)])
-  },numeric(2)))
-}
-# data_sep(bin=1) 先截取整日，再保留下一分钟的真实终点。所有 Monitor 用同一个时间窗。
-extract_one <- function(d,path,times,b,periods,sep,src_index) {
-  pos <- match(times,d$t)
-  missing <- is.na(pos)
-  flag <- missing | d$status[pos]!="1"
-  issues <- if(any(flag))data.frame(file=d$file,time=ct_fmt(times[flag]),
-      status=ifelse(missing[flag],"gap",d$status[pos[flag]])) else NULL
-  out_name <- paste0(tools::file_path_sans_ext(d$file),"_1m",b$first_day,"to",b$last_day)
-  dst <- file.path(sep,paste0(out_name,".txt"))
-  m <- d$original[pos,,drop=FALSE]
-  grid <- empty_grid(periods)
-  state <- if(any(missing))"gap" else if(anyNA(m))"invalid_count" else if(any(flag))"status_error" else "ok"
-  if(!any(missing)){
-    # 与 data_sep 的读写格式相同，之后从导出的 sepdata 文件读取 Fourier 输入。
-    lines <- readLines(path,warn=FALSE,encoding="UTF-8")[d$line[pos]]
-    x <- read.delim(text=lines,header=FALSE,quote="",comment.char="")
-    if(ncol(x)!=42L||nrow(x)!=length(times))ct_stop(d$file," 截取行列数错误。")
-    write.table(x,dst,sep="\t",quote=FALSE,row.names=FALSE,col.names=FALSE)
-    input <- read.delim(dst,header=FALSE,quote="",comment.char="")
-    if(!anyNA(m)){
-      values <- as.matrix(input[,11:42])
-      storage.mode(values) <- "double"
-      if(!identical(unname(values),unname(m)))ct_stop(d$file," 分钟读数核对失败。")
-      grid <- scan_periods(values,periods)
-      write.csv(grid,file.path(sep,"Fourier",paste0("Fourier_",out_name,".csv")),
-                row.names=FALSE,quote=FALSE)
+  np <- length(periods)
+  if (np == 0L) return(matrix(numeric(0), nrow = 0L, ncol = 32L))
+  out <- matrix(NA_real_, nrow = np, ncol = 32L)
+  block <- max(1L, as.integer(block))
+  starts <- seq.int(1L, np, by = block)
+  for (s in starts) {
+    e <- min(np, s + block - 1L)
+    idx <- s:e
+    pj <- n / periods[idx]
+    # 与原版 2*pi*p*i/n 相同的左结合：先算 (2*pi)*p，再乘 i，再除 n。
+    lead <- (2 * pi) * pj
+    arg <- outer(i, lead, "*") / n
+    cw <- cos(arg)
+    sw <- sin(arg)
+    for (k in seq_along(idx)) {
+      wc <- cw[, k]
+      ws <- sw[, k]
+      u <- colSums((m * wc) * 2 / n)
+      v <- colSums((m * ws) * 2 / n)
+      out[idx[k], ] <- u * u + v * v
     }
   }
-  peak <- maxima(grid)
-  ok <- state=="ok"
-  id <- 1:32
-  keep <- !id%in%if(b$exclude=="0")integer() else ct_delete(b$exclude)
-  strength <- if(ok)peak[,2] else rep(NA_real_,32)
-  flat <- if(ok)colSums(m!=matrix(m[1,],nrow(m),32,byrow=TRUE))==0 else rep(NA,32)
-  boundary <- ifelse(!ok|is.na(peak[,1]),"",ifelse(peak[,1]==min(periods),"lower",
-                  ifelse(peak[,1]==max(periods),"upper","")))
-  qualifies <- ok & is.finite(strength) & strength>=b$threshold
+  out
+}
+scan_periods <- function(m, periods) {
+  n <- nrow(m)
+  stopifnot(n >= 2L, ncol(m) == 32L, !anyNA(m))
+  powers <- ft_scan_core(m, periods)
+  ans <- cbind(periods, powers)
+  colnames(ans) <- c("", paste0("V", 11:42))
+  ans
+}
+empty_grid <- function(periods) {
+  y <- cbind(periods, matrix(NA_real_, nrow = length(periods), ncol = 32L))
+  colnames(y) <- c("", paste0("V", 11:42))
+  y
+}
+# 返回 32 行 × 2 列：每行依次为峰位分钟和峰强度。which.max 对并列取首个；
+# 全缺失列返回两个 NA。
+maxima <- function(grid) {
+  out <- matrix(NA_real_, nrow = 32L, ncol = 2L)
+  if (!length(grid) || is.null(dim(grid)) || nrow(grid) == 0L) return(out)
+  for (j in seq_len(32L)) {
+    col <- grid[, j + 1L]
+    idx <- which.max(col)
+    if (length(idx)) out[j, ] <- c(unname(grid[idx, 1L]), unname(col[idx]))
+  }
+  out
+}
+# data_sep(bin=1) 的窗口定位、旧表导出和逐通道筛选分步实现。
+# 记录定位：返回候选分钟在原始 Monitor 中的行号、缺失/异常标记及状态表原始行。
+ft_locate_records <- function(d, times) {
+  pos <- match(times, d$t)
+  missing <- is.na(pos)
+  st <- d$status[pos]
+  flag <- missing | st != "1"
+  issues <- if (any(flag)) data.frame(
+    file = d$file,
+    time = ct_fmt(times[flag]),
+    status = ifelse(missing[flag], "gap", st[flag]),
+    stringsAsFactors = FALSE
+  ) else NULL
+  list(pos = pos, missing = missing, flag = flag, status = st, issues = issues)
+}
+ft_window_state <- function(m, missing, flag) {
+  if (any(missing)) "gap" else if (anyNA(m)) "invalid_count" else
+    if (any(flag)) "status_error" else "ok"
+}
+# 与原 data_sep 相同的 42 列制表符读写转换：按原始物理行读取、写旧 TXT，
+# 再从旧 TXT 读回并以 double 矩阵核对活动列。缺失分钟不生成截取文件。
+ft_export_sep <- function(d, path, times, b, periods, sep, pos, missing, m) {
+  out_name <- paste0(tools::file_path_sans_ext(d$file), "_1m", b$first_day, "to", b$last_day)
+  grid <- empty_grid(periods)
+  if (!any(missing)) {
+    dst <- file.path(sep, paste0(out_name, ".txt"))
+    lines <- readLines(path, warn = FALSE, encoding = "UTF-8")[d$line[pos]]
+    x <- read.delim(text = lines, header = FALSE, quote = "", comment.char = "")
+    if (ncol(x) != 42L || nrow(x) != length(times)) ct_stop(d$file, " 截取行列数错误。")
+    write.table(x, dst, sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
+    input <- read.delim(dst, header = FALSE, quote = "", comment.char = "")
+    if (!anyNA(m)) {
+      values <- as.matrix(input[, 11:42])
+      storage.mode(values) <- "double"
+      if (!identical(unname(values), unname(m))) ct_stop(d$file, " 分钟读数核对失败。")
+      grid <- scan_periods(values, periods)
+      write.csv(grid, file.path(sep, "Fourier", paste0("Fourier_", out_name, ".csv")),
+                row.names = FALSE, quote = FALSE)
+    }
+  }
+  list(out_name = out_name, grid = grid)
+}
+# 逐通道判定：强度阈值、人工保留、峰值/边界/平坦、FT1 名单均在未舍入双精度上完成。
+ft_channel_decisions <- function(m, peak, periods, ok, threshold, keep, state) {
+  id <- seq_len(32L)
+  strength <- if (ok) peak[, 2L] else rep(NA_real_, 32L)
+  flat <- if (ok) unname(colSums(m != matrix(m[1L, ], nrow(m), 32L, byrow = TRUE)) == 0) else rep(NA, 32L)
+  boundary <- ifelse(!ok | is.na(peak[, 1L]), "",
+                     ifelse(peak[, 1L] == min(periods), "lower",
+                            ifelse(peak[, 1L] == max(periods), "upper", "")))
+  qualifies <- ok & is.finite(strength) & strength >= threshold
   selected <- keep & qualifies
-  # 平坦序列没有可解释的峰位。旧表保留 which.max 的返回值，主表将平坦序列的周期留空。
-  if(ok)flat <- unname(flat)
-  peak_min <- ifelse(ok & !flat,peak[,1],NA_real_)
-  status <- if(ok)ifelse(flat,"flat",ifelse(nzchar(boundary),"boundary","ok")) else rep(state,32)
-  dd <- data.frame(file=d$file,group=b$group,channel=id,manual_keep=keep,valid=ok,
-      peak_min=peak_min,peak_h=peak_min/60,strength=strength,threshold=b$threshold,
-      passes=if(ok)qualifies else rep(NA,32),selected=selected,
-      period_h=ifelse(selected,peak_min/60,NA_real_),boundary=ifelse(status=="boundary",boundary,""),
-      review=status,section="DD",stringsAsFactors=FALSE,row.names=NULL)
+  # 平坦序列无解释峰位；Legacy 保留 which.max 结果，主表周期置空。
+  peak_min <- ifelse(ok & !flat, peak[, 1L], NA_real_)
+  review <- if (ok) ifelse(flat, "flat", ifelse(nzchar(boundary), "boundary", "ok")) else rep(state, 32L)
+  boundary_col <- ifelse(review == "boundary", boundary, "")
+  list(id = id, strength = strength, flat = flat, boundary = boundary,
+       qualifies = qualifies, selected = selected, peak_min = peak_min,
+       review = review, boundary_col = boundary_col)
+}
+extract_one <- function(d, path, times, b, periods, sep, src_index) {
+  loc <- ft_locate_records(d, times)
+  m <- d$original[loc$pos, , drop = FALSE]
+  state <- ft_window_state(m, loc$missing, loc$flag)
+  exported <- ft_export_sep(d, path, times, b, periods, sep, loc$pos, loc$missing, m)
+  out_name <- exported$out_name
+  grid <- exported$grid
+  peak <- maxima(grid)
+  ok <- state == "ok"
+  id <- seq_len(32L)
+  keep <- !id %in% if (b$exclude == "0") integer() else ct_delete(b$exclude)
+  dec <- ft_channel_decisions(m, peak, periods, ok, b$threshold, keep, state)
+  dd <- data.frame(
+    file = d$file, group = b$group, channel = id, manual_keep = keep, valid = ok,
+    peak_min = dec$peak_min, peak_h = dec$peak_min / 60, strength = dec$strength,
+    threshold = b$threshold, passes = if (ok) dec$qualifies else rep(NA, 32L),
+    selected = dec$selected, period_h = ifelse(dec$selected, dec$peak_min / 60, NA_real_),
+    boundary = dec$boundary_col, review = dec$review, section = "DD",
+    stringsAsFactors = FALSE, row.names = NULL
+  )
   cnt <- sum(keep & ok)
-  flag_count <- sum(keep & status=="boundary")
-  sel <- data.frame(file=d$file,group=b$group,exclude=b$exclude,n=sum(keep),
-      md5=b$md5,start=ct_fmt(times[1]),end_inclusive=ct_fmt(times[1]+1440*b$days-1),
-      on=b$on,off=b$off,ld=b$ld,dd_from=b$dd_from,dd_to=b$dd_to,threshold=b$threshold,
-      fourier_keep=fmt_ids(which(selected)),fourier_n=sum(selected),valid_n=cnt,
-      state=state,confirmed="yes",format="FT1",origin=b$origin,
-      batch_start=b$batch_start,endpoint=b$endpoint,source_index=src_index)
-  rate <- data.frame(group=b$group,file=d$file,retained=sum(keep),valid=cnt,
-      rhythmic=sum(selected),percent=if(cnt)100*sum(selected)/cnt else NA_real_,
-      boundary=flag_count,flat=sum(keep & flat,na.rm=TRUE),status=state)
+  flag_count <- sum(keep & dec$review == "boundary")
+  sel <- data.frame(
+    file = d$file, group = b$group, exclude = b$exclude, n = sum(keep),
+    md5 = b$md5, start = ct_fmt(times[1]),
+    end_inclusive = ct_fmt(times[1] + 1440 * b$days - 1),
+    on = b$on, off = b$off, ld = b$ld, dd_from = b$dd_from, dd_to = b$dd_to,
+    threshold = b$threshold, fourier_keep = fmt_ids(which(dec$selected)),
+    fourier_n = sum(dec$selected), valid_n = cnt, state = state, confirmed = "yes",
+    format = "FT1", origin = b$origin, batch_start = b$batch_start,
+    endpoint = b$endpoint, source_index = src_index
+  )
+  rate <- data.frame(
+    group = b$group, file = d$file, retained = sum(keep), valid = cnt,
+    rhythmic = sum(dec$selected),
+    percent = if (cnt) 100 * sum(dec$selected) / cnt else NA_real_,
+    boundary = flag_count, flat = sum(keep & dec$flat, na.rm = TRUE),
+    status = state
+  )
   spectrum <- as.data.frame(grid)
-  names(spectrum) <- c("period_min",sprintf("Ch%02d",1:32))
-  list(ind=dd,sel=sel,rate=rate,spec=spectrum,legacy=peak,issues=issues,
-        file=out_name,legacy_ok=!anyNA(peak))
+  names(spectrum) <- c("period_min", sprintf("Ch%02d", 1:32))
+  list(ind = dd, sel = sel, rate = rate, spec = spectrum, legacy = peak,
+       issues = loc$issues, file = out_name, legacy_ok = !anyNA(peak))
+}
+# 批次汇总：预分配逐台结果，按原始文件主名排序生成 Legacy 行号映射。
+ft_legacy_rows <- function(ind, sel, old_order) {
+  file_slot <- match(ind$file, sel$file[old_order])
+  (file_slot - 1L) * 32L + ind$channel
 }
 run_all <- function(z,files,md,groups,exclude,settings,out,times,periods) {
   sep <- file.path(out,"Legacy","sepdata")
   dir.create(file.path(sep,"Fourier"),recursive=TRUE)
-  results <- lapply(seq_along(z),function(i) {
+  results <- vector("list", length(z))
+  for (i in seq_along(z)) {
     cat(sprintf("  [%d/%d] %s  扫描 %d 个候选周期\n",i,length(z),groups[i],length(periods)))
     b <- c(settings,list(md5=md[i],group=groups[i],exclude=exclude[i]))
-    extract_one(z[[i]],files[i],times,b,periods,sep,i)
-  })
+    results[[i]] <- extract_one(z[[i]],files[i],times,b,periods,sep,i)
+  }
   if(!identical(md,unname(tools::md5sum(files))))ct_stop("运行期间原始文件发生变化，请勿使用这次结果。")
   # 旧版 Fourier 按 list.files 的排序写行，可能是 Monitor1、Monitor10、Monitor2。
   old_order <- order(vapply(results,function(r)paste0(r$file,".txt"),character(1)))
-  legacy <- do.call(rbind,lapply(results[old_order],function(r)r$legacy))
+  legacy_parts <- vector("list", length(results))
+  for (k in seq_along(old_order)) legacy_parts[[k]] <- results[[old_order[k]]]$legacy
+  legacy <- do.call(rbind, legacy_parts)
   dimnames(legacy) <- list(NULL,c("period","strength"))
   if(all(vapply(results,function(r)r$legacy_ok,logical(1)))) {
     write.csv(legacy,file.path(sep,"FourierResult.csv"),row.names=TRUE,quote=FALSE)
@@ -256,10 +336,14 @@ run_all <- function(z,files,md,groups,exclude,settings,out,times,periods) {
      "File order in FourierResult.csv (32 consecutive rows each, channels 1-32):",
      vapply(results[old_order],function(r)r$file,character(1))),
      file.path(out,"Legacy","Legacy_readme.txt"),useBytes=TRUE)
-  collect <- function(k)bind(lapply(results,function(r)r[[k]]))
+  collect <- function(key) {
+    parts <- vector("list", length(results))
+    for (i in seq_along(results)) parts[[i]] <- results[[i]][[key]]
+    bind(parts)
+  }
   sel <- collect("sel")
   ind <- collect("ind")
-  ind$legacy_row <- (match(ind$file,sel$file[old_order])-1L)*32L+ind$channel
+  ind$legacy_row <- ft_legacy_rows(ind, sel, old_order)
   specs <- setNames(lapply(results,function(r)r$spec),sprintf("S%02d",seq_along(results)))
   list(ind=ind,sel=sel,rate=collect("rate"),issues=collect("issues"),specs=specs)
 }
@@ -606,12 +690,17 @@ write_book <- function(tabs,path){
 }
 metrics <- data.frame(key=c("period_h","strength"))
 metric_axis <- function(j,s)c("Free-running period (h)","Fourier strength (counts/min)²")[j]
+# 统计样本集：先取人工保留的通道，再按指标各自筛选有限值（在 stats_one 内）。
+ft_fit_input <- function(r) {
+  keep <- r$ind$manual_keep
+  list(individual = r$ind[keep, , drop = FALSE], channels = r$rate,
+       groups = r$rate$group)
+}
 make_fit <- function(r,ttest="auto"){
-  g <- r$rate$group
-  d <- r$ind[r$ind$manual_keep,,drop=FALSE]
-  res <- lapply(metrics$key,function(key)stats_one(d,key,g,ttest))
+  inp <- ft_fit_input(r)
+  res <- lapply(metrics$key,function(key)stats_one(inp$individual,key,inp$groups,ttest))
   collect <- function(n)bind(lapply(res,function(x)x[[n]]))
-  list(individual=d,channels=r$rate,summary=collect("summary"),
+  list(individual=inp$individual,channels=inp$channels,summary=collect("summary"),
        test=collect("test"),pairs=collect("pairs"))
 }
 write_pair <- function(p,dest,w,h) {
@@ -788,6 +877,39 @@ read_saved <- function(path) {
   }
   list(ind=d,sel=sel,rate=rate,specs=specs)
 }
+# ---- 共同时间轴、DD 日期窗口与 LD 推断纯函数 ----
+ft_window_bounds <- function(z) {
+  lo <- max(vapply(z, function(d) d$t[1], numeric(1)))
+  hi <- min(vapply(z, function(d) tail(d$t, 1), numeric(1)))
+  list(lo = lo, hi = hi)
+}
+ft_day_begin <- function(lo, on_min) lo + (on_min - lo) %% 1440L
+ft_day_total <- function(hi, begin) (hi + 1 - begin) %/% 1440L
+ft_full_days_grid <- function(begin, total) begin - 1 + seq_len(total * 1440)
+ft_guess_one <- function(d, full) {
+  ii <- match(full, d$t)
+  ok <- !is.na(ii) & d$status[ii] == "1"
+  if (!all(d$light[ii][ok] %in% c("0", "1"))) return(NA_integer_)
+  valid <- colSums(matrix(ok, 1440L))
+  n <- colSums(matrix(ok & d$light[ii] == "1", 1440L))
+  if (any(valid == n) || any(diff(as.integer(n > 0)) > 0)) return(NA_integer_)
+  as.integer(sum(n > 0))
+}
+ft_guess_ld <- function(z, full) vapply(z, ft_guess_one, integer(1), full = full)
+ft_dd_window <- function(begin, ld, dd_from, dd_to, z) {
+  first <- begin + (ld + dd_from - 1) * 1440
+  end <- begin + (ld + dd_to) * 1440
+  all_end <- all(vapply(z, function(d) end %in% d$t, logical(1)))
+  times <- first - 1 + seq_len(end - first + as.integer(all_end))
+  list(first = first, end = end, all_end = all_end, times = times,
+       first_day = ld + dd_from, last_day = ld + dd_to,
+       days = dd_to - dd_from + 1,
+       endpoint = if (all_end) "included" else "absent_whole_days_only")
+}
+ft_seen_light <- function(z, first, end) {
+  vapply(z, function(d) any(d$light[d$t >= first & d$t < end & d$status == "1"] == "1",
+                            na.rm = TRUE), logical(1))
+}
 function(path=NULL,config=NULL) {
   batch <- !is.null(config)
   if(batch&&!is.list(config))ct_stop("config 请用 list。")
@@ -851,26 +973,19 @@ function(path=NULL,config=NULL) {
     md <- unname(tools::md5sum(files))
     if(anyNA(md)||(!is.null(q)&&!identical(tolower(md),tolower(q$md5))))ct_stop("原始文件无法核对。")
     z <- lapply(files,function(f){cat("读取 ",basename(f),"\n");ct_read(f)})
-    lo <- max(vapply(z,function(d)d$t[1],numeric(1)))
-    hi <- min(vapply(z,function(d)tail(d$t,1),numeric(1)))
+    bounds <- ft_window_bounds(z)
+    lo <- bounds$lo
+    hi <- bounds$hi
     cat("共同时间范围  ",ct_fmt(lo)," 至 ",ct_fmt(hi),"\n",sep="")
     setting <- function(k,def)if(!is.null(q)&&k%in%names(q))q[[k]][1] else def
     on <- clock_input("on","实验日起点／参考开灯时间",setting("on","08:00"))
     off <- clock_input("off","参考关灯时间",setting("off",clock(ct_clock(on)+720)))
     if(off==on)ct_stop("开灯和关灯时刻不能相同。")
-    begin <- lo+(ct_clock(on)-lo)%%1440L
-    total <- (hi+1-begin)%/%1440L
+    begin <- ft_day_begin(lo,ct_clock(on))
+    total <- ft_day_total(hi,begin)
     if(total<1)ct_stop("按此起点没有完整实验日。")
-    full <- begin-1+seq_len(total*1440)
-    guess <- vapply(z,function(d){
-      ii <- match(full,d$t)
-      ok <- !is.na(ii)&d$status[ii]=="1"
-      if(!all(d$light[ii][ok]%in%c("0","1")))return(NA_integer_)
-      valid <- colSums(matrix(ok,1440L))
-      n <- colSums(matrix(ok & d$light[ii]=="1",1440L))
-      if(any(valid==n)||any(diff(as.integer(n>0))>0))return(NA_integer_)
-      as.integer(sum(n>0))
-    },integer(1))
+    full <- ft_full_days_grid(begin,total)
+    guess <- ft_guess_ld(z,full)
     defld <- if(length(unique(guess))==1&&!anyNA(guess))guess[1] else ""
     cat("共 ",total," 天。第 10 列仅供预填，LD 天数按灯控记录确认。\n",sep="")
     ld <- num("ld","从文件开头连续几天为 LD？全 DD 填 0",setting("ld",defld),0:total)
@@ -881,16 +996,17 @@ function(path=NULL,config=NULL) {
     cat("共 ",nd," 天 DD。以下从 DD 1 开始编号。若已经是截好的 DD 文件，请按文件内天数选择。\n",sep="")
     f <- num("dd_from","从 DD 第几天开始",min(2L,nd),seq_len(nd))
     last <- num("dd_to","到 DD 第几天结束（含当天）",nd,f:nd)
-    first <- begin+(ld+f-1)*1440
-    end <- begin+(ld+last)*1440
-    all_end <- all(vapply(z,function(d)end%in%d$t,logical(1)))
-    times <- first-1+seq_len(end-first+as.integer(all_end))
+    dd <- ft_dd_window(begin,ld,f,last,z)
+    first <- dd$first
+    end <- dd$end
+    all_end <- dd$all_end
+    times <- dd$times
     cat("计算 DD ",f,"–",last,"，对应实验第 ",ld+f,"–",ld+last," 天。\n",
         ct_fmt(first)," 至 ",ct_fmt(tail(times,1)),"，每个通道 ",length(times)," 条。\n",sep="")
     if(all_end)cat("已按旧 data_sep(bin = 1) 保留真实末行。\n") else
       cat("有文件没有末尾额外一分钟。全批仅用选定整天，不补零，已在设置中记录。\n")
     if(last-f+1<3L)cat("提示：所选 DD 少于 3 天，周期估计请谨慎解释。\n")
-    seen_light <- vapply(z,function(d)any(d$light[d$t>=first & d$t<end & d$status=="1"]=="1",na.rm=TRUE),logical(1))
+    seen_light <- ft_seen_light(z,first,end)
     if(any(seen_light) && toupper(ask("verify_dd","选定 DD 内第 10 列出现亮灯记录，已核对实验记录确认全程 DD？Y 继续，N 退出","N"))!="Y")
       ct_stop("请先确认 LD 天数和实际灯控。")
     if(!is.null(q)){

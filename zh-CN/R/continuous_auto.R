@@ -5,6 +5,9 @@
 # 免加载其他脚本。在 RStudio 点 Source 后，在 Console 输入 continuous_auto() 开始。
 # 弹窗选择本批任一 Monitor TXT。导出 1 合图、2 每项单图、3 两种都保存。
 # 原始文件只读。仅公开 continuous_auto()，其他函数保存在内部环境。
+# 核心算法（读取校验、ct_days、ct_rest、ct_sum、ct_sem、ct_old、ct_compute）在
+# 阅读并核对原版 1.8 行为的基础上重新实现，保持计算口径与旧版兼容；绘图、导出、
+# 旧表重画和交互流程沿用原项目实现。
 
 local({
   target <- parent.env(environment())
@@ -14,10 +17,11 @@ local({
 ct_colours <- c("#0072B2","#D55E00","#009E73","#B95C95","#222222","#E69F00","#56B4E9")
 
 ct_read <- function(path) {
-  # 不依赖操作系统语言，能在中文/日文系统中读取 23 Nov 26。
+  # DAM Monitor 文本为 42 列制表符分隔：前 10 列记录信息，第 11–42 列为 32 个通道。
+  # 日期解析不依赖系统区域设置，兼容 23 Nov 26 与 ISO 日期。
   parse_dates <- function(s) {
     u <- unique(s)
-    iso <- vapply(u, function(x) {
+    parse_one <- function(x) {
       x <- trimws(x)
       if (grepl("^[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}$", x))
         return(gsub("/", "-", x, fixed = TRUE))
@@ -27,47 +31,49 @@ ct_read <- function(path) {
       m <- match(tolower(substr(p[2], 1, 3)), tolower(month.abb))
       yr <- as.integer(p[3]) + if (nchar(p[3]) == 2) 2000L else 0L
       sprintf("%04d-%02d-%02d", yr, m, as.integer(p[1]))
-    }, character(1))
+    }
+    iso <- vapply(u, parse_one, character(1))
     as.Date(iso[match(s, u)], format = "%Y-%m-%d")
   }
-    fail <- function(msg) stop(basename(path), "  ", msg, call. = FALSE)
-    lines <- readLines(path, warn = FALSE, encoding = "UTF-8")
-    line_no <- which(nzchar(trimws(lines)))
-    lines <- lines[line_no]
-    if (!length(lines)) fail("文件为空。")
-    if (any(lengths(strsplit(lines, "\t", fixed = TRUE)) != 42L))
-      fail("需要 42 列制表符分隔的数据，前 10 列为记录信息，之后为 32 个通道。")
-    d <- read.delim(text = lines, header = FALSE, quote = "", comment.char = "",
-                    colClasses = "character", strip.white = TRUE, na.strings = c("", "NA"))
-    # DAMSystem3 手册第 6–7 页。第 4 列为整机状态，只有 1 表示成功读取。
-    status <- d[[4]]
-    status[is.na(status)] <- "(missing)"
-    valid <- status=="1"
-    if (anyNA(d[, 2:3]) || any(!tolower(d[[8]][valid]) %in% "ct"))
-      fail("日期、时间缺失或有效记录不属于 Ct 活动计数格式。")
-    if (any(!grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]:00$", d[[3]])))
-      fail("需要分钟级时间，例如 08:00:00。")
-    dates <- parse_dates(d[[2]])
-    if (anyNA(dates)) fail("日期格式无法识别。示例为 23 Nov 26。")
-    # 用整数分钟计算，不受计算机时区和夏令时的影响。
-    mins <- as.numeric(dates) * 1440 + 60 * as.numeric(sub(":.*", "", d[[3]])) +
-      as.numeric(sub("^[0-9]+:([0-9]+):00$", "\\1", d[[3]]))
-    step <- diff(mins)
-    if (any(step <= 0)) fail("时间戳重复或倒序，请核对原始记录。")
-    if (!length(step) || any(step != 1)) fail("需要连续的一分钟数据，有时间缺口时请先核对记录。")
-    raw <- as.matrix(d[, 11:42])
-    x <- matrix(suppressWarnings(as.numeric(raw)), ncol = 32L)
-    invalid_count <- !is.finite(x) | x < 0 | x != floor(x)
-    bad <- which(valid & invalid_count, arr.ind = TRUE)
-    if (nrow(bad)) fail(sprintf("第 %d 条记录、通道 %d 计数缺失或异常。请核对，不会自动补零。",
-                                bad[1, 1], bad[1, 2]))
-    # 旧版直接读取原始计数，状态不参与筛选。非数值和非法计数不补零。
-    if(any(invalid_count)) x[invalid_count] <- NA_real_
-    original <- x
-    if(any(!valid)) x[!valid,] <- NA_real_
-    list(file = basename(path), t = mins, x = x, light = d[[10]], date = d[[2]], clock = d[[3]],
-         original = original, metadata = d[,1:10,drop=FALSE],
-         status = status, line = line_no, record = d[[1]])
+  fail <- function(msg) stop(basename(path), "  ", msg, call. = FALSE)
+  lines <- readLines(path, warn = FALSE, encoding = "UTF-8")
+  line_no <- which(nzchar(trimws(lines)))
+  lines <- lines[line_no]
+  if (!length(lines)) fail("文件为空。")
+  if (any(lengths(strsplit(lines, "\t", fixed = TRUE)) != 42L))
+    fail("需要 42 列制表符分隔的数据，前 10 列为记录信息，之后为 32 个通道。")
+  d <- read.delim(text = lines, header = FALSE, quote = "", comment.char = "",
+                  colClasses = "character", strip.white = TRUE, na.strings = c("", "NA"))
+  # DAMSystem3 手册第 6–7 页：第 4 列为整机状态，只有 "1" 表示成功读取。
+  status <- d[[4]]
+  status[is.na(status)] <- "(missing)"
+  valid <- status == "1"
+  if (anyNA(d[, 2:3]) || any(!tolower(d[[8]][valid]) %in% "ct"))
+    fail("日期、时间缺失或有效记录不属于 Ct 活动计数格式。")
+  if (any(!grepl("^([01]?[0-9]|2[0-3]):[0-5][0-9]:00$", d[[3]])))
+    fail("需要分钟级时间，例如 08:00:00。")
+  dates <- parse_dates(d[[2]])
+  if (anyNA(dates)) fail("日期格式无法识别。示例为 23 Nov 26。")
+  # 以绝对整数分钟检查时间轴，不受计算机时区与夏令时影响。
+  clock <- d[[3]]
+  mins <- as.numeric(dates) * 1440 + 60 * as.numeric(sub(":.*", "", clock)) +
+    as.numeric(sub("^[0-9]+:([0-9]+):00$", "\\1", clock))
+  step <- diff(mins)
+  if (any(step <= 0)) fail("时间戳重复或倒序，请核对原始记录。")
+  if (!length(step) || any(step != 1)) fail("需要连续的一分钟数据，有时间缺口时请先核对记录。")
+  raw <- as.matrix(d[, 11:42])
+  x <- matrix(suppressWarnings(as.numeric(raw)), ncol = 32L)
+  invalid_count <- !is.finite(x) | x < 0 | x != floor(x)
+  bad <- which(valid & invalid_count, arr.ind = TRUE)
+  if (nrow(bad)) fail(sprintf("第 %d 条记录、通道 %d 计数缺失或异常。请核对，不会自动补零。",
+                              bad[1, 1], bad[1, 2]))
+  # 非数值和非法计数不补零，记为缺失；异常状态行的可读原计数另存于 original。
+  if (any(invalid_count)) x[invalid_count] <- NA_real_
+  original <- x
+  if (any(!valid)) x[!valid, ] <- NA_real_
+  list(file = basename(path), t = mins, x = x, light = d[[10]], date = d[[2]], clock = d[[3]],
+       original = original, metadata = d[, 1:10, drop = FALSE],
+       status = status, line = line_no, record = d[[1]])
 }
 ct_delete <- function(x) {
   x <- gsub("[，、;；[:space:]]+", ",", trimws(x))
@@ -129,171 +135,265 @@ ct_check <- function(z) {
   if(any(!vapply(z,function(d) identical(d$t,z[[1]]$t),logical(1))))
     ct_stop("各组起止时间不完全一致，请先选取相同时间段。")
 }
-ct_days <- function(z,on) {
+ct_days <- function(z, on) {
   ct_check(z)
   t <- z[[1]]$t
-  first <- which(t%%1440==ct_clock(on))[1]
-  if(is.na(first) || length(t)-first+1<1440) ct_stop("按此起点无法截取完整的 24 小时。")
-  days <- (length(t)-first+1L)%/%1440L
-  i <- first-1L+seq_len(1440L*days)
-  # 第 10 列仅用于预填连续 LD 天数，用户的灯控计划优先。
-  known <- vapply(z,function(d) {
-    good <- d$status[i]=="1"
-    if(!all(d$light[i][good] %in% c("0","1"))) return(NA_integer_)
-    isLD <- colSums(matrix(good & d$light[i]=="1",1440L))
-    observed <- colSums(matrix(good,1440L))
-    if(any(isLD==observed) || any(diff(as.integer(isLD>0))>0)) return(NA_integer_)
-    sum(isLD>0L)
-  },integer(1))
-  list(days=days,start=first,ld=if(length(unique(known))==1) known[1] else NA_integer_)
+  # 从第一个等于参考开灯时刻的分钟起，按 1440 分钟切分完整实验日。
+  first <- which(t %% 1440 == ct_clock(on))[1]
+  if (is.na(first) || length(t) - first + 1 < 1440)
+    ct_stop("按此起点无法截取完整的 24 小时。")
+  days <- (length(t) - first + 1L) %/% 1440L
+  rows <- first - 1L + seq_len(1440L * days)
+  # 第 10 列只用于预填“全文开头连续 LD 天数”，用户的灯控计划优先。
+  infer_ld <- function(d) {
+    good <- d$status[rows] == "1"
+    if (!all(d$light[rows][good] %in% c("0", "1"))) return(NA_integer_)
+    light_on <- good & d$light[rows] == "1"
+    day_light <- colSums(matrix(light_on, 1440L))
+    day_observed <- colSums(matrix(good, 1440L))
+    # 某天全无有效记录或反转为先 DD 后 LD 时，无法可靠推断，交给用户填写。
+    if (any(day_light == day_observed) || any(diff(as.integer(day_light > 0)) > 0))
+      return(NA_integer_)
+    sum(day_light > 0L)
+  }
+  known <- vapply(z, infer_ld, integer(1))
+  list(days = days, start = first,
+       ld = if (length(unique(known)) == 1L) known[1] else NA_integer_)
 }
-# 与 LD 统一版 DAMrestcalc 一致。区间起点设为 R，区间末尾的补零只用于判断。
-# 一次处理整段，跨半小时、跨天、LD 转 DD 时都不重置状态。
+# 与 LD 统一版 DAMrestcalc 一致：连续静止 5 分钟判为睡眠。
+# 本实现依据原版已核对的输入输出行为重新推导，不直接沿用原循环代码。
+# 每分钟状态由上一分钟递推：p_i = (p_{i-1} 且本分钟为 0) 或
+# (非 p_{i-1} 且本分钟起连续 5 分钟含本分钟的活动和为 0)。
+# 记录起始的初始状态 p_0 视为静止；末尾补 5 个零只参与窗口判断，不写入数据。
+# 按通道独立处理，整段连续，跨分箱、跨天和 LD 转 DD 时都不重置状态。
 ct_rest <- function(x) {
-  # 分别检查缺失分钟有活动和无活动这两种边界。只有判定相同的实测分钟才保留。
-  # 两种情况只用于检查相邻静止是否满 5 分钟，不会将假设值写进结果。
-  if(anyNA(x)) {
-    gap <- is.na(x)
-    x[gap] <- 1
-    r <- ct_rest(x)
-    x[gap] <- 0
-    r[gap | r!=ct_rest(x)] <- NA
-    return(r)
-  }
   n <- nrow(x)
-  act <- rbind(x,matrix(0,5,ncol(x)))
-  ahead <- matrix(0,n,ncol(x))
-  for(k in 0:4) ahead <- ahead + act[seq_len(n)+k,,drop=FALSE]
-  rest <- matrix(FALSE,n,ncol(x))
-  prev <- rep(TRUE,ncol(x))
-  for(i in seq_len(n)) {
-    prev <- (prev & x[i,]==0) | (!prev & ahead[i,]==0)
-    rest[i,] <- prev
+  m <- ncol(x)
+  if (n == 0L || m == 0L) return(matrix(FALSE, n, m))
+  rest_without_na <- function(v) {
+    padded <- rbind(v, matrix(0, 5L, m))
+    i <- seq_len(n)
+    # 当前分钟到其后第 4 分钟（末尾补零）的活动计数窗口和。
+    ahead <- padded[i, , drop = FALSE] + padded[i + 1L, , drop = FALSE] +
+      padded[i + 2L, , drop = FALSE] + padded[i + 3L, , drop = FALSE] +
+      padded[i + 4L, , drop = FALSE]
+    zero_now <- v == 0
+    zero_window <- ahead == 0
+    state <- matrix(FALSE, n, m)
+    for (j in seq_len(m)) {
+      zj <- zero_now[, j]
+      sj <- zero_window[, j]
+      # 四种状态转移：(z,s)=(1,1) 置为睡眠，(1,0) 保持，(0,0) 置为清醒，(0,1) 取反。
+      # 将置位/复位位置视为锚点，锚点之间只需统计取反次数（奇偶性）即可还原整列。
+      set_one <- zj & sj
+      set_zero <- !zj & !sj
+      toggle <- !zj & sj
+      anchor <- set_one | set_zero
+      last_anchor <- cummax(ifelse(anchor, i, 0L))
+      toggles <- c(0L, cumsum(toggle))
+      base <- c(TRUE, set_one)[last_anchor + 1L]
+      parity <- ((toggles[i + 1L] - toggles[last_anchor + 1L]) %% 2L) == 1L
+      state[, j] <- base != parity
+    }
+    state
   }
-  rest
+  if (anyNA(x)) {
+    # NA 分钟分别按“有活动(1)”和“无活动(0)”两种边界各判定一次；
+    # 缺失分钟本身保留 NA，其余实测分钟仅在两种假设结论一致时保留判定。
+    gap <- is.na(x)
+    with_one <- x
+    with_one[gap] <- 1
+    with_zero <- x
+    with_zero[gap] <- 0
+    rest_one <- rest_without_na(with_one)
+    rest_zero <- rest_without_na(with_zero)
+    rest_one[gap | rest_one != rest_zero] <- NA
+    return(rest_one)
+  }
+  rest_without_na(x)
 }
-ct_sum <- function(x,b) {
-  stopifnot(nrow(x)%%b==0)
-  matrix(colSums(matrix(x,nrow=b)),nrow=nrow(x)%/%b)
+# 按固定宽度 b 对连续分钟分箱求和，第一维为时间段、第二维为通道。
+# 任一窗口内含 NA 时该窗口该通道保留 NA（不启用 na.rm），与旧版 colSums 口径一致。
+ct_sum <- function(x, b) {
+  stopifnot(nrow(x) %% b == 0)
+  bins <- nrow(x) %/% b
+  if (bins == 0L) return(matrix(numeric(0), nrow = 0L))
+  if (b == 1L) {
+    out <- x + 0
+    dimnames(out) <- NULL
+    return(out)
+  }
+  out <- matrix(0, nrow = bins, ncol = ncol(x))
+  for (k in seq_len(bins)) {
+    rows <- (k - 1L) * b + seq_len(b)
+    out[k, ] <- colSums(x[rows, , drop = FALSE])
+  }
+  out
 }
+# 逐行计算组内个体（各通道）的样本标准误：sqrt(Σ(x-mean)^2 / (m*(m-1)))。
+# 组内个体是统计单位；单通道无法估计组内变异，返回 NA；含 NA 的行传播为 NA。
 ct_sem <- function(x) {
-  if(ncol(x)<2) return(rep(NA_real_,nrow(x)))
-  sqrt(rowSums((x-rowMeans(x))^2)/((ncol(x)-1)*ncol(x)))
+  m <- ncol(x)
+  if (m < 2L) return(rep(NA_real_, nrow(x)))
+  centered <- x - rowMeans(x)
+  sqrt(rowSums(centered^2) / ((m - 1) * m))
 }
-# 旧版第 1 行单独输出，后续从第 2 分钟起分箱。先算全部通道，再按删除名单求均值。
-ct_old <- function(x,b,keep=seq_len(ncol(x))) {
-  tailNA <- x
-  for(j in seq_len(ncol(x))) {
-    last <- max(c(0,which(is.na(x[,j]) | x[,j]!=0)))
-    if(last<nrow(x)) tailNA[(last+1L):nrow(x),j] <- NA_real_
+# Legacy 旧格式：第 1 分钟单独成行，从第 2 分钟起每 b 分钟分箱；时间标签取窗口末分钟。
+# 活动量先对每个通道把“最后一条非零/缺失之后”的末尾连续零置为 NA（无法确认是否仍存活），
+# 再用筛选后保留的通道求均值；睡眠量用未做末尾零处理的原始计数计算，保留 32 通道明细。
+ct_old <- function(x, b, keep = seq_len(ncol(x))) {
+  n <- nrow(x)
+  nc <- ncol(x)
+  tail_na <- x
+  if (n > 0L && nc > 0L) {
+    last_observed <- vapply(seq_len(nc), function(j) {
+      pos <- which(is.na(x[, j]) | x[, j] != 0)
+      if (length(pos)) max(pos) else 0L
+    }, integer(1))
+    for (j in seq_len(nc)) {
+      if (last_observed[j] < n)
+        tail_na[(last_observed[j] + 1L):n, j] <- NA_real_
+    }
   }
-  # 如没有额外末行，只导出完整窗口。仍用全部实有分钟判断睡眠和末尾连续零。
-  bins <- function(y) {
-    n <- (nrow(y)-1L)%/%b
-    rbind(y[1,,drop=FALSE],ct_sum(y[1L+seq_len(n*b),,drop=FALSE],b))
+  # 保持旧版结构：首行原样输出，后续只用完整窗口；无额外末行时最后不完整窗口舍弃。
+  legacy_bins <- function(y) {
+    complete <- (nrow(y) - 1L) %/% b
+    rbind(y[1, , drop = FALSE],
+          ct_sum(y[1L + seq_len(complete * b), , drop = FALSE], b))
   }
-  a <- bins(tailNA)
-  s <- bins(ct_rest(x))
-  used <- a[,keep,drop=FALSE]
-  avg <- rowMeans(used,na.rm=TRUE)
-  avg[is.nan(avg)] <- NA_real_
-  list(activity=avg,sleep=rowMeans(s[,keep,drop=FALSE]),n=rowSums(!is.na(used)),
-       all_activity=a,all_sleep=s)
+  all_activity <- legacy_bins(tail_na)
+  all_sleep <- legacy_bins(ct_rest(x))
+  activity_kept <- all_activity[, keep, drop = FALSE]
+  sleep_kept <- all_sleep[, keep, drop = FALSE]
+  activity_mean <- rowMeans(activity_kept, na.rm = TRUE)
+  activity_mean[is.nan(activity_mean)] <- NA_real_
+  list(activity = activity_mean,
+       sleep = rowMeans(sleep_kept),
+       n = rowSums(!is.na(activity_kept)),
+       all_activity = all_activity,
+       all_sleep = all_sleep)
 }
-ct_compute <- function(z, groups, exclude, bin_min=30, ld_days=NULL, on="08:00", off="20:00",
-                       start_day=1, end_day=NULL) {
-  span <- ct_days(z,on)
-  if(is.null(end_day)) end_day <- span$days
-  if(is.null(ld_days)) ld_days <- span$ld
-  if(length(ld_days)!=1 || is.na(ld_days) || !ld_days %in% 0:span$days)
+# 核心计算流程：识别完整实验日与 LD/DD 时段 -> 截取分析天数 -> 主分析分箱统计
+# （活动量、睡眠分钟数、组均值、组内 SEM）-> 生成宽表与 Legacy 旧格式明细。
+# 主分析按左闭右开的时间段起点分箱，跨分箱/跨天/跨 LD-DD 的 5 分钟静止状态由 ct_rest 统一处理。
+ct_compute <- function(z, groups, exclude, bin_min = 30, ld_days = NULL, on = "08:00",
+                       off = "20:00", start_day = 1, end_day = NULL) {
+  # ---- 1. 完整日、天数与参数校验 ----
+  span <- ct_days(z, on)
+  if (is.null(end_day)) end_day <- span$days
+  if (is.null(ld_days)) ld_days <- span$ld
+  if (length(ld_days) != 1L || is.na(ld_days) || !ld_days %in% 0:span$days)
     ct_stop("请根据灯控记录指定全文件开头连续的 LD 天数。")
-  if(!start_day %in% seq_len(span$days) || !end_day %in% start_day:span$days)
+  if (!start_day %in% seq_len(span$days) || !end_day %in% start_day:span$days)
     ct_stop("所选天数超出完整记录。")
-  if(!bin_min %in% c(1,5,10,15,20,30,60,120)) ct_stop("分箱可选 1、5、10、15、20、30、60、120 分钟。")
-  if(length(groups)!=length(z) || anyNA(groups) || anyDuplicated(groups) ||
-     any(!nzchar(trimws(groups))) || length(exclude)!=length(z)) ct_stop("每个 TXT 需对应唯一组名和一份通道名单。")
-  light <- (ct_clock(off)-ct_clock(on))%%1440L
-  if(ld_days>0 && !light) ct_stop("开灯和关灯时间不能相同。")
+  if (!bin_min %in% c(1, 5, 10, 15, 20, 30, 60, 120))
+    ct_stop("分箱可选 1、5、10、15、20、30、60、120 分钟。")
+  if (length(groups) != length(z) || anyNA(groups) || anyDuplicated(groups) ||
+      any(!nzchar(trimws(groups))) || length(exclude) != length(z))
+    ct_stop("每个 TXT 需对应唯一组名和一份通道名单。")
+  light <- (ct_clock(off) - ct_clock(on)) %% 1440L
+  if (ld_days > 0 && !light) ct_stop("开灯和关灯时间不能相同。")
   days <- start_day:end_day
-  tags <- ifelse(days<=ld_days,paste0("LD ",days),paste0("DD ",days-ld_days))
-  rows <- span$start-1L+(start_day-1L)*1440L+seq_len(length(days)*1440L)
+  tags <- ifelse(days <= ld_days, paste0("LD ", days), paste0("DD ", days - ld_days))
+  # ---- 2. 分析窗口时间轴与异常记录定位 ----
+  rows <- span$start - 1L + (start_day - 1L) * 1440L + seq_len(length(days) * 1440L)
   tm <- z[[1]]$t[rows]
-  stamp <- tm[seq.int(1,length(tm),bin_min)]
-  m <- stamp-tm[1]
-  issues <- ct_issues(z,rows,bin_min)
-  extra <- max(rows)+1L
-  has_extra <- extra<=length(z[[1]]$t)
-  r <- if(has_extra) c(rows,extra) else rows
-  idx <- r[seq.int(1L,length(r),bin_min)]
-  date <- data.frame(date=z[[1]]$date[idx],time=z[[1]]$clock[idx])
-  old <- list(activity=date,sleep=date,n=date)
-  detail <- vector("list",length(z))
-  legacy_issues <- ct_issues(z,r)
+  stamp <- tm[seq.int(1L, length(tm), bin_min)]
+  m <- stamp - tm[1]
+  issues <- ct_issues(z, rows, bin_min)
+  extra <- max(rows) + 1L
+  has_extra <- extra <= length(z[[1]]$t)
+  legacy_rows <- if (has_extra) c(rows, extra) else rows
+  legacy_idx <- legacy_rows[seq.int(1L, length(legacy_rows), bin_min)]
+  date <- data.frame(date = z[[1]]$date[legacy_idx], time = z[[1]]$clock[legacy_idx])
+  old <- list(activity = date, sleep = date, n = date)
+  detail <- vector("list", length(z))
+  legacy_issues <- ct_issues(z, legacy_rows)
   legacy_note <- "Separate files with original first row and shifted bins."
-  if(!is.null(legacy_issues)) {
-    pos <- match(legacy_issues$time,ct_fmt(z[[1]]$t[r]))
-    row_id <- 1L+ceiling((pos-1L)/bin_min)
-    legacy_issues$legacy_row <- ifelse(row_id<=length(idx),row_id,NA_integer_)
-    legacy_issues$legacy_time <- ct_fmt(z[[1]]$t[idx])[row_id]
+  if (!is.null(legacy_issues)) {
+    pos <- match(legacy_issues$time, ct_fmt(z[[1]]$t[legacy_rows]))
+    row_id <- 1L + ceiling((pos - 1L) / bin_min)
+    legacy_issues$legacy_row <- ifelse(row_id <= length(legacy_idx), row_id, NA_integer_)
+    legacy_issues$legacy_time <- ct_fmt(z[[1]]$t[legacy_idx])[row_id]
     legacy_note <- "Raw counts retained regardless of status. See Legacy/Legacy_status.csv."
   }
-  if(!has_extra && bin_min>1L) legacy_note <- paste(legacy_note,"No extra end row. Incomplete last bin omitted.")
-  info <- data.frame(group=groups,file=vapply(z,function(a) a$file,character(1)),
-                     n=integer(length(groups)),excluded=exclude,kept="",zero_channels="",
-                     stringsAsFactors=FALSE,row.names=NULL)
-  dat <- vector("list",length(z))
-  for(j in seq_along(z)) {
-    drop <- if(exclude[j]=="0") integer() else ct_delete(exclude[j])
-    keep <- setdiff(1:32,drop)
-    if(anyNA(drop) || !length(keep)) ct_stop(groups[j]," 的删除名单不合法。")
-    x <- z[[j]]$x[rows,keep,drop=FALSE]
+  if (!has_extra && bin_min > 1L)
+    legacy_note <- paste(legacy_note, "No extra end row. Incomplete last bin omitted.")
+  info <- data.frame(group = groups,
+                     file = vapply(z, function(a) a$file, character(1)),
+                     n = integer(length(groups)), excluded = exclude,
+                     kept = "", zero_channels = "",
+                     stringsAsFactors = FALSE, row.names = NULL)
+  dat <- vector("list", length(z))
+  # ---- 3. 逐文件筛选通道并计算主分析/旧格式对照 ----
+  for (j in seq_along(z)) {
+    drop <- if (exclude[j] == "0") integer() else ct_delete(exclude[j])
+    keep <- setdiff(1:32, drop)
+    if (anyNA(drop) || !length(keep)) ct_stop(groups[j], " 的删除名单不合法。")
+    x <- z[[j]]$x[rows, keep, drop = FALSE]
     info$n[j] <- length(keep)
-    info$kept[j] <- paste(keep,collapse=",")
-    info$zero_channels[j] <- paste(keep[ct_quiet(x)],collapse=",")
-    if(nzchar(info$zero_channels[j])) warning(sprintf("%s 的通道 %s 在有效记录中全为零，请复核。",groups[j],info$zero_channels[j]))
-    a <- ct_sum(x,bin_min)
-    s <- ct_sum(ct_rest(x),bin_min)
-    if(!any(complete.cases(a)) || !any(complete.cases(s)))
-      ct_stop(z[[j]]$file," 所选范围没有足够的完整时段，请核对记录或重选天数。")
-    dat[[j]] <- data.frame(group=groups[j],n=length(keep),hour=(m+bin_min/2)/60,
-                           activity=rowMeans(a),activity_sem=ct_sem(a),
-                           sleep=rowMeans(s),sleep_sem=ct_sem(s))
-    one <- ct_old(z[[j]]$original[r,,drop=FALSE],bin_min,keep)
-    for(nm in names(old)) old[[nm]][[j+2L]] <- one[[nm]]
-    meta <- z[[j]]$metadata[idx,,drop=FALSE]
-    detail[[j]] <- list(Active=cbind(meta,one$all_activity),sleep=cbind(meta,one$all_sleep))
+    info$kept[j] <- paste(keep, collapse = ",")
+    info$zero_channels[j] <- paste(keep[ct_quiet(x)], collapse = ",")
+    if (nzchar(info$zero_channels[j]))
+      warning(sprintf("%s 的通道 %s 在有效记录中全为零，请复核。",
+                      groups[j], info$zero_channels[j]))
+    a <- ct_sum(x, bin_min)
+    s <- ct_sum(ct_rest(x), bin_min)
+    if (!any(complete.cases(a)) || !any(complete.cases(s)))
+      ct_stop(z[[j]]$file, " 所选范围没有足够的完整时段，请核对记录或重选天数。")
+    dat[[j]] <- data.frame(group = groups[j], n = length(keep),
+                           hour = (m + bin_min / 2) / 60,
+                           activity = rowMeans(a), activity_sem = ct_sem(a),
+                           sleep = rowMeans(s), sleep_sem = ct_sem(s))
+    one <- ct_old(z[[j]]$original[legacy_rows, , drop = FALSE], bin_min, keep)
+    for (nm in names(old)) old[[nm]][[j + 2L]] <- one[[nm]]
+    meta <- z[[j]]$metadata[legacy_idx, , drop = FALSE]
+    detail[[j]] <- list(Active = cbind(meta, one$all_activity),
+                        sleep = cbind(meta, one$all_sleep))
   }
-  for(nm in names(old)) names(old[[nm]])[seq_along(groups)+2L] <- groups
-  # 宽表每行一个时间段。所有时间为仪器当地钟表数值，无时区换算。
+  for (nm in names(old)) names(old[[nm]])[seq_along(groups) + 2L] <- groups
+  # 宽表每行一个时间段；时间为仪器当地钟表数值，按 UTC 原样保存，无时区换算。
   wide <- function(name) {
-    d <- data.frame(start=ct_time(stamp))
-    for(j in seq_along(dat)) d[[j+1]] <- dat[[j]][[name]]
-    for(j in seq_along(dat)) d[[length(dat)+j+1]] <- dat[[j]][[paste0(name,"_sem")]]
-    names(d) <- c("Start",groups,paste0(groups," SEM"))
-    if(anyDuplicated(c(names(d),"Day","Phase","End"))) ct_stop("组名重复或与表头冲突。")
-    d$Day <- tags[m%/%1440L+1L]
-    d$Phase <- ifelse(days[m%/%1440L+1L]>ld_days,"DD",
-                      ifelse(m%%1440>=light,"D",ifelse(m%%1440+bin_min<=light,"L","L/D")))
-    d$End <- ct_time(stamp+bin_min)
+    d <- data.frame(Start = ct_time(stamp))
+    for (j in seq_along(dat)) d[[j + 1L]] <- dat[[j]][[name]]
+    for (j in seq_along(dat)) d[[length(dat) + j + 1L]] <- dat[[j]][[paste0(name, "_sem")]]
+    names(d) <- c("Start", groups, paste0(groups, " SEM"))
+    if (anyDuplicated(c(names(d), "Day", "Phase", "End")))
+      ct_stop("组名重复或与表头冲突。")
+    d$Day <- tags[m %/% 1440L + 1L]
+    d$Phase <- ifelse(days[m %/% 1440L + 1L] > ld_days, "DD",
+                      ifelse(m %% 1440 >= light, "D",
+                             ifelse(m %% 1440 + bin_min <= light, "L", "L/D")))
+    d$End <- ct_time(stamp + bin_min)
     d
   }
-  settings <- data.frame(Item=c("Start","End (exclusive)","Day range","LD days in full file",
-                 "Reference onset","Lights off (LD)","Bin (min)","Sleep rule","Group statistics","Time convention",
-                 "Legacy CSV"),
-             Value=c(ct_fmt(tm[1]),ct_fmt(tail(tm,1)+1),paste(start_day,end_day,sep=" - "),ld_days,
-                     on,off,bin_min,"DAMrestcalc, 5 min. Rest at start, zero lookahead at end.",
-                     "Across channels, mean and SEM. Zeros retained. No averaging across days.",
-                     "Start inclusive, end exclusive. Each point plotted at bin midpoint.",
-                     legacy_note))
-  if(!is.null(issues)) settings <- rbind(settings,
-    data.frame(Item="Invalid monitor status",Value="Blank incomplete bins per group. No interpolation or zero filling."),
-    data.frame(Item="Sleep near missing data",Value="Blank if any selected channel has an uncertain sleep minute."))
-  fit <- list(data=do.call(rbind,dat),activity=wide("activity"),sleep=wide("sleep"),info=info,
-       b=bin_min,tags=tags,light=light/60,ld=sum(days<=ld_days),old=old,settings=settings)
-  if(!is.null(issues)) fit$issues <- issues
+  activity_wide <- wide("activity")
+  sleep_wide <- wide("sleep")
+  # 参数表说明算法口径、时间约定与 Legacy 处理；含异常记录时追加缺测说明。
+  settings <- data.frame(
+    Item = c("Start", "End (exclusive)", "Day range", "LD days in full file",
+             "Reference onset", "Lights off (LD)", "Bin (min)", "Sleep rule",
+             "Group statistics", "Time convention", "Legacy CSV"),
+    Value = c(ct_fmt(tm[1]), ct_fmt(tail(tm, 1) + 1),
+              paste(start_day, end_day, sep = " - "), ld_days, on, off, bin_min,
+              "DAMrestcalc, 5 min. Rest at start, zero lookahead at end.",
+              "Across channels, mean and SEM. Zeros retained. No averaging across days.",
+              "Start inclusive, end exclusive. Each point plotted at bin midpoint.",
+              legacy_note))
+  if (!is.null(issues)) {
+    settings <- rbind(settings,
+      data.frame(Item = "Invalid monitor status",
+                 Value = "Blank incomplete bins per group. No interpolation or zero filling."),
+      data.frame(Item = "Sleep near missing data",
+                 Value = "Blank if any selected channel has an uncertain sleep minute."))
+  }
+  fit <- list(data = do.call(rbind, dat), activity = activity_wide, sleep = sleep_wide,
+              info = info, b = bin_min, tags = tags, light = light / 60,
+              ld = sum(days <= ld_days), old = old, settings = settings)
+  if (!is.null(issues)) fit$issues <- issues
   fit$legacy_detail <- detail
   fit$legacy_issues <- legacy_issues
-  fit$legacy_short <- !has_extra && bin_min>1L
+  fit$legacy_short <- !has_extra && bin_min > 1L
   fit
 }
 
@@ -1073,6 +1173,15 @@ ct_figures = "e6d74e9895b2683712ac5b85ed5a1c28", ct_previews = "f44b8f46c9ed850a
 continuous_plot = "7da28bbf8bf29f892a9d94c40bd99ccc", ct_repair_excel = "4ac78cb05c17cd8c53b252035d98c722"
 ))
   known <- c(known, c(continuous_auto = "cc45ba83dfc1d66d329c0551814e7474"))
+  # 核心算法重新实现前的 1.8 发布版函数标识，升级时用于识别并收起旧辅助对象。
+  known <- c(known, c(
+    ct_read = "b389b507ff02d710d5402228f1a6ad69",
+    ct_days = "ef6b0b6f1b3a6e98dfe544ce65ec7e3f",
+    ct_rest = "f5e52da52bc44ea4af57397bd0984655",
+    ct_sum = "c4078e47d940479d02d0d9a76184b264",
+    ct_sem = "3eda865c5937674550b92bcc5fc07889",
+    ct_old = "500d7508dac09e30be55abbe2a51359b",
+    ct_compute = "23968a5fb17a65944704bc58c7af08f4"))
   install <- function(private, entry) {
     present <- function(k) exists(k, envir=target, inherits=FALSE)
     item <- function(where, k) get(k, envir=where, inherits=FALSE)
